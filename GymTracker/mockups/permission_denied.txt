@@ -1,0 +1,31 @@
+LocationPermissionView — state: denied
+Source: GymTracker/Views/LocationPermissionView.swift
+User tapped "Don't Allow" (or turned it off later). Only Settings can fix it;
+the app remains usable manually. Returning from Settings re-checks status
+via scenePhase == .active.
+
+  .--------------------------------------.
+  |  9:41                     5G  [|||]  |
+  |                                      |
+  |                                      |
+  |               .---.                  |
+  |              ( (/) )                 |  <- location.slash, red
+  |               '---'                  |
+  |                                      |
+  |     Location is off for GymTracker   |  <- title2 bold
+  |                                      |
+  |   Turn it on in Settings ->          |
+  |   GymTracker -> Location -> Always.  |
+  |   Or keep going and tap check in/out |
+  |   yourself.                          |
+  |                                      |
+  |                                      |
+  |  +================================+  |
+  |  ||        Open Settings         ||  |  <- UIApplication
+  |  +================================+  |     .openSettingsURLString
+  |                                      |
+  |         Use manual check-in          |  <- manualModeAccepted = true
+  |                                      |     -> tabs; Home shows
+  |  (lock) Your location never leaves   |     "Manual mode" captions
+  |         this phone.                  |
+  '--------------------------------------'

@@ -1,0 +1,58 @@
+StatsScreen — streak, monthly rollup, heatmap, personal bests, export
+Source: GymTracker/Views/StatsScreen.swift (math in State/Reveal.swift +
+State/AppState.swift StreakCalculator). Two taps deep (FR-S4). No
+leaderboards, no badges (FR-S9).
+
+  .--------------------------------------.
+  |  9:41                     5G  [|||]  |
+  |--------------------------------------|
+  |  Stats                               |  <- large nav title
+  |                                      |
+  |  +--------------------------------+  |
+  |  | (fire) 12-day streak  *1 freeze|  |  <- StreakResult.count
+  |  |                         left   |  |  <- snowflake: cyan "1 freeze
+  |  |                                |  |     left" or grey "Freeze used"
+  |  | If you keep this pace, you'll  |  |  <- Projection (FR-S8), shown
+  |  | hit 13 visits this month.      |  |     while visits this month <= 3
+  |  +--------------------------------+  |
+  |                                      |
+  |  NOVEMBER 2026                       |
+  |  +--------------------------------+  |
+  |  | Visits                     11  |  |  <- VisitStats.monthly
+  |  |--------------------------------|  |
+  |  | Total hours             14.5 h |  |
+  |  |--------------------------------|  |
+  |  | Average session         1h 19m |  |
+  |  +--------------------------------+  |
+  |                                      |
+  |  WHEN YOU GO                         |
+  |  +--------------------------------+  |
+  |  | [ 1][ 6][ 2][#9][ 3][ 0][ 4]   |  |  <- 7 cells, opacity by heat
+  |  | [  ][##][  ][##][  ][  ][  ]   |  |     level 0..4 (busiest = 4)
+  |  |  S   M   T   W   T   F   S     |  |     count printed in each cell
+  |  +--------------------------------+  |
+  |                                      |
+  |  PERSONAL BESTS                      |
+  |  +--------------------------------+  |
+  |  | (trophy) Longest session:      |  |  <- one-line callouts (FR-S6)
+  |  |          2h 41m on Nov 7, 2026 |  |
+  |  |--------------------------------|  |
+  |  | (sunrise) Earliest check-in:   |  |
+  |  |          5:12 AM               |  |
+  |  |--------------------------------|  |
+  |  | (flame) Longest streak: 17 days|  |
+  |  +--------------------------------+  |
+  |                                      |
+  |  +--------------------------------+  |
+  |  | (^) Export visits (CSV)        |  |  <- ShareLink -> gym_visits.csv
+  |  +--------------------------------+  |     visit_id,gym,check_in,
+  |--------------------------------------|     check_out,duration_minutes,
+  |  [|||] Check in   [=] Stats  (o) Gym |     streak_day
+  '--------------------------------------'
+
+Empty state (no visits yet):
+
+  |            (figure lifting)          |
+  |             No visits yet            |
+  |   Your first check-in starts         |
+  |            everything.               |

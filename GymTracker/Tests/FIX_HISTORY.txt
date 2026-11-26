@@ -1,0 +1,19 @@
+Linux compile, pure core: the first compile of the 8 pure-core files was already clean in
+  Swift 5 and Swift 6 modes, so no compiler-driven code fixes were needed.
+Test harness, first run: 62/63 passed. The one failure ("purge(olderThan:) removes only
+  rows older than N days") was a bug in the TEST's expected values, not in the app code:
+  with now = day 90 and a 30-day window, the event from day 40 is 50 days old and is
+  correctly purged. The expectation was corrected (3 removed; e60 and e89 kept) and
+  re-run: 63/63 pass.
+Test harness warnings (Swift 6.4 flagged main-actor globals mutated from testAsync):
+  fixed by marking testAsync @MainActor. This was test-only code.
+Static review of the Apple-only code (Linux cannot type-check it), hardening for Xcode:
+  - AppState.manualModeAccepted / healthWriteEnabled: replaced `didSet` on @Observable
+    stored properties with UserDefaults-backed computed properties using
+    access(keyPath:) / withMutation(keyPath:), the documented Observation pattern.
+  - restoreOpenVisit(): `#Predicate<Visit>` made explicit (was inferred).
+  - CheckInIntent: removed a non-optional `description` that wouldn't witness
+    AppIntent's optional `description` requirement.
+  - All SwiftUI View structs marked @MainActor so helper properties/closures that
+    call the @MainActor AppState compile under Xcode 15 (iOS 17 SDK), where only
+    `body` is main-actor isolated.

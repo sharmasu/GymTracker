@@ -1,0 +1,33 @@
+LocationPermissionView — state: whileUsing (authorizedWhenInUse)
+Source: GymTracker/Views/LocationPermissionView.swift
+Geofence exits can't wake the app without Always, so explain the upgrade.
+
+  .--------------------------------------.
+  |  9:41                     5G  [|||]  |
+  |                                      |
+  |                                      |
+  |               .---.                  |
+  |              ( (#) )                 |  <- location.circle.fill, orange
+  |               '---'                  |
+  |                                      |
+  |     One more step: choose "Always"   |  <- title2 bold
+  |                                      |
+  |   With "While Using", iOS can't tell |
+  |   GymTracker when you walk out, so   |
+  |   check-out stays manual. "Always"   |
+  |   lets it check you out on its own.  |
+  |                                      |
+  |                                      |
+  |  +================================+  |
+  |  ||       Allow "Always"         ||  |  <- requestAlways(); if still
+  |  +================================+  |     whileUsing after 1.5 s,
+  |                                      |     opens Settings (iOS shows the
+  |    Continue with manual check-out    |     upgrade prompt only once)
+  |                                      |  <- borderless -> manualModeAccepted
+  |  (lock) Your location never leaves   |
+  |         this phone.                  |
+  '--------------------------------------'
+
+System upgrade alert uses NSLocationAlwaysAndWhenInUseUsageDescription:
+  "to detect when you enter and leave your gym"
+  [Keep Only While Using] [Change to Always Allow]

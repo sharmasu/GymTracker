@@ -1,0 +1,66 @@
+CheckOutRevealView — staggered variable-reward reveal (FR-S2)
+Source: GymTracker/Views/CheckOutRevealView.swift, data from State/Reveal.swift
+Presented as a sheet (.medium/.large detents) right after check-out.
+Each stage appears with .spring(response: 0.5, dampingFraction: 0.62).
+Delays: 150 ms -> 650 ms (PB) / 120 ms (no PB) -> 600 ms -> 650 ms.
+Reduce Motion: all stages appear at once.
+
+STAGE 1 (t = 0.15 s) — duration scales in (0.6 -> 1.0, fade)
+  .--------------------------------------.
+  |               ------                 |  <- sheet grabber
+  |                                      |
+  |                                      |
+  |               Session                |
+  |               1h 24m                 |  <- 52pt bold rounded
+  |                                      |
+  |                                      |
+  |                                      |
+  |                                      |
+  '--------------------------------------'
+
+STAGE 2 (t = 0.80 s) — trophy pops (0.3 -> 1.0) ONLY if a personal best
+  .--------------------------------------.
+  |               ------                 |
+  |                                      |
+  |               Session                |
+  |               1h 24m                 |
+  |                                      |
+  |       ( (trophy) Personal best! )    |  <- yellow capsule + success haptic
+  |                                      |     (absent when not a PB: the
+  |                                      |      reward is variable)
+  |                                      |
+  '--------------------------------------'
+
+STAGE 3 (t = 1.40 s) — streak slides up from bottom
+  .--------------------------------------.
+  |               ------                 |
+  |               Session                |
+  |               1h 24m                 |
+  |                                      |
+  |       ( (trophy) Personal best! )    |
+  |                                      |
+  |         (fire) 12-day streak         |  <- orange, title3
+  |                                      |
+  |                                      |
+  '--------------------------------------'
+
+STAGE 4 (t = 2.05 s) — insight line + Done fade in
+  .--------------------------------------.
+  |               ------                 |
+  |               Session                |
+  |               1h 24m                 |
+  |       ( (trophy) Personal best! )    |
+  |         (fire) 12-day streak         |
+  |                                      |
+  |      Your longest Tuesday ever.      |  <- Reveal.insightLine (headline)
+  |       Visit #9 this month            |  <- caption, secondary
+  |                                      |
+  |             [[ Done ]]               |  <- dismiss
+  '--------------------------------------'
+
+Insight priority (Reveal.compute picks ONE):
+  1. first visit ever        -> "First visit logged. Day one of your streak."
+  2. longest session ever    -> "Your longest session ever."   (+ trophy)
+  3. longest for the weekday -> "Your longest Tuesday ever."
+  4. earliest check-in ever  -> "Your earliest check-in ever."
+  5. otherwise               -> "Your 9th visit this month."

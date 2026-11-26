@@ -1,0 +1,66 @@
+HomeScreen — CHECKED-OUT state (barcode for the front desk)
+Source: GymTracker/Views/HomeScreen.swift  (CheckedOutPanel)
+Shown when AppState.visitState == .checkedOut. FR-S4: one primary action.
+
+  .--------------------------------------.
+  |  9:41                     5G  [|||]  |  <- status bar
+  |--------------------------------------|
+  |            Gold's Arlington          |  <- nav title = Gym.name (inline)
+  |--------------------------------------|
+  |                                      |
+  |     Show this at the front desk      |  <- .subheadline, secondary
+  |                                      |
+  |  +--------------------------------+  |
+  |  |                                |  |  <- white card even in Dark Mode
+  |  |  ||| || ||| | || ||| || | |||  |  |     (scanners need contrast)
+  |  |  ||| || ||| | || ||| || | |||  |  |  <- Code 128 from
+  |  |  ||| || ||| | || ||| || | |||  |  |     @AppStorage("membershipBarcode")
+  |  |  ||| || ||| | || ||| || | |||  |  |
+  |  |                                |  |  <- PINCH: zoom 1x..4x
+  |  +--------------------------------+  |     (MagnifyGesture)
+  |           GLD-00418827               |  <- raw number, monospaced caption
+  |            [ Edit number ]           |  <- opens BarcodeEditor sheet
+  |                                      |
+  | [(R) Rotate] [<- Reset] [* Bright]   |  <- .bordered buttons, footnote
+  |                                      |     Rotate: +90deg each tap
+  |                                      |     Reset: zoom=1, rotation=0
+  |                                      |     Bright: toggle -> screen
+  |                                      |       brightness 100%, restored
+  |                                      |       on toggle-off / disappear
+  |                                      |
+  |  +================================+  |
+  |  ||          Check in            ||  |  <- .borderedProminent, 50pt tall
+  |  +================================+  |     manual fallback (geofence
+  |                                      |     usually checks you in)
+  |  Auto check-out when you leave the   |  <- caption; in manual mode:
+  |  gym zone.                           |  "Manual mode: tap Check out when
+  |                                      |   you leave."
+  |--------------------------------------|
+  |  [|||] Check in   [=] Stats  (o) Gym |  <- TabView (RootView)
+  '--------------------------------------'
+
+Rotated 90deg + zoomed 2x (after Rotate, pinch):
+
+  .--------------------------------------.
+  |  +--------------------------------+  |
+  |  |   ==========================   |  |
+  |  |   ==========================   |  |
+  |  |   ------------------------     |  |
+  |  |   ==========================   |  |
+  |  |   ==========================   |  |
+  |  |   ------------------------     |  |
+  |  |   ==========================   |  |
+  |  +--------------------------------+  |
+  '--------------------------------------'
+
+Empty state (no membership number saved yet):
+
+  .--------------------------------------.
+  |                                      |
+  |             [ |||| ]                 |  <- barcode.viewfinder symbol
+  |        No membership barcode         |
+  |   Add your gym membership number     |
+  |               once.                  |
+  |          [[ Add number ]]            |  <- opens BarcodeEditor
+  |                                      |
+  '--------------------------------------'

@@ -1,0 +1,33 @@
+LocationPermissionView — state: restricted
+Source: GymTracker/Views/LocationPermissionView.swift
+Screen Time / MDM profile blocks location. The user can't change it, so no
+Settings button; manual mode is the only path forward.
+
+  .--------------------------------------.
+  |  9:41                     5G  [|||]  |
+  |                                      |
+  |                                      |
+  |               .---.                  |
+  |              ( [#] )                 |  <- lock.shield, gray
+  |               '---'                  |
+  |                                      |
+  |   Location is restricted on this     |  <- title2 bold
+  |              device                  |
+  |                                      |
+  |   Screen Time or a device profile    |
+  |   blocks location for apps. You can  |
+  |   still use GymTracker with manual   |
+  |   check-in and check-out.            |
+  |                                      |
+  |                                      |
+  |  +================================+  |
+  |  ||      Use manual check-in     ||  |  <- manualModeAccepted = true
+  |  +================================+  |
+  |                                      |
+  |  (lock) Your location never leaves   |
+  |         this phone.                  |
+  '--------------------------------------'
+
+(5th state, authorizedAlways: green checkmark.circle.fill, "You're all set",
+ "GymTracker will notice when you arrive and leave.", spinner; RootView
+ moves straight on to Gym setup or the tabs.)

@@ -1,0 +1,45 @@
+HomeScreen — CHECKED-IN state (live duration ticker + check-out)
+Source: GymTracker/Views/HomeScreen.swift  (CheckedInPanel, ActivityChip)
+Shown when AppState.visitState == .checkedIn and openVisit != nil.
+
+  .--------------------------------------.
+  |  9:41                     5G  [|||]  |
+  |--------------------------------------|
+  |            Gold's Arlington          |
+  |--------------------------------------|
+  |                                      |
+  |       Checked in at 6:42 AM          |  <- Visit.checkInTime, shortened
+  |                                      |
+  |                                      |
+  |           01:07:23                   |  <- 56pt rounded, monospaced digits
+  |                                      |     TimelineView ticks every 1 s
+  |                                      |     DurationMath.tickerString(...)
+  |                                      |
+  |   ( ? Looks like Incline walk?       |  <- ActivityChip (CoreMotion guess,
+  |        [Yes]  [Change v] )           |     confidence < 0.6 -> one-tap
+  |                                      |     confirm or pick from menu:
+  |                                      |     Incline walk / Farmer walk /
+  |                                      |     Cycling / Weights / Other
+  |                                      |
+  |                                      |
+  |                                      |
+  |  +================================+  |
+  |  ||          Check out           ||  |  <- role: .destructive, prominent
+  |  +================================+  |     AppState.checkOut("manual")
+  |                                      |     -> CheckOutRevealView sheet
+  |   Or just leave — auto check-out     |  <- caption (Always permission)
+  |   may take 5–10 min.                 |
+  |--------------------------------------|
+  |  [|||] Check in   [=] Stats  (o) Gym |
+  '--------------------------------------'
+
+After 3 h inside (StaleSession.isStale == true), under the ticker:
+
+  |           03:02:10                   |
+  |   (!) Still inside after 3 hours?    |  <- orange footnote; a local
+  |                                      |     notification with the same
+  |                                      |     text fires at check-in + 3 h
+
+High-confidence guess (>= 0.6), chip shows no buttons:
+
+  |        ( (v) Cycling )               |

@@ -1,0 +1,35 @@
+LocationPermissionView — state: notDetermined
+Source: GymTracker/Views/LocationPermissionView.swift
+First launch. Explain first, then trigger the system When-In-Use prompt
+(iOS requires When-In-Use before Always). Re-checks on every foreground.
+
+  .--------------------------------------.
+  |  9:41                     5G  [|||]  |
+  |                                      |
+  |                                      |
+  |                                      |
+  |               .---.                  |
+  |              ( (>) )                 |  <- location.circle, blue
+  |               '---'                  |
+  |                                      |
+  |      Check in and out automatically  |  <- title2 bold
+  |                                      |
+  |    GymTracker uses your location to  |  <- body, secondary, centered
+  |    detect when you enter and leave   |
+  |    your gym. Nothing else.           |
+  |                                      |
+  |                                      |
+  |                                      |
+  |                                      |
+  |  +================================+  |
+  |  ||        Allow location        ||  |  <- requestWhenInUse()
+  |  +================================+  |
+  |                                      |
+  |  (lock) Your location never leaves   |  <- caption footer (all states)
+  |         this phone.                  |
+  '--------------------------------------'
+
+Next: iOS system alert using NSLocationWhenInUseUsageDescription:
+  "Allow "GymTracker" to use your location?
+   to show your gym on the map and detect when you arrive at it"
+   [Allow Once] [Allow While Using App] [Don't Allow]

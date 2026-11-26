@@ -1,0 +1,53 @@
+ConfigScreen — gym pin + geofence radius
+Source: GymTracker/Views/ConfigScreen.swift
+Long-press the map to drop the pin. Slider sets radius 50–80 m (default 65).
+No heading/direction setup. Shown as onboarding when no Gym exists, and as
+the "Gym" tab afterwards.
+
+  .--------------------------------------.
+  |  9:41                     5G  [|||]  |
+  |--------------------------------------|
+  |              Gym setup               |
+  |--------------------------------------|
+  |  . . . . . . . . . . . . . . . . [N] |  <- MapCompass
+  |  .  Wilson Blvd  . . . . . . . . [>] |  <- MapUserLocationButton
+  |  ==================================  |
+  |  .        . - ~ ~ ~ - .        . .   |
+  |  .     .'             '.     . . .   |  <- MapCircle(center: pin,
+  |  .   /       (@)        \   . . . .  |     radius: slider value)
+  |  .  |   Gold's Arlington   |  . . .  |
+  |  .   \         |        /   . . . .  |  <- Annotation: red mappin
+  |  .     '.             .'     . . .   |
+  |  .        ' - ~ ~ ~ - '    (.) you   |  <- UserAnnotation
+  |  ==== N Glebe Rd ==================  |
+  |  |--- 50 m ---|                      |  <- MapScaleView
+  |--------------------------------------|
+  |  GYM                                 |
+  |  +--------------------------------+  |
+  |  | Gold's Arlington               |  |  <- TextField (name)
+  |  |--------------------------------|  |
+  |  | Zone radius             65 m   |  |
+  |  | 50 [=========O---------] 80    |  |  <- Slider 50...80, step 1
+  |  | Bigger = fewer missed exits,   |  |
+  |  | smaller = fewer false check-ins|  |
+  |  +--------------------------------+  |
+  |  MEMBERSHIP                          |
+  |  +--------------------------------+  |
+  |  | GLD-00418827                   |  |  <- barcode number (AppStorage)
+  |  +--------------------------------+  |
+  |  APPLE HEALTH                        |
+  |  +--------------------------------+  |
+  |  | Save session time as a  [ (o)] |  |  <- opt-in; enabling requests
+  |  | workout                        |  |     HealthKit share permission
+  |  +--------------------------------+  |
+  |  +--------------------------------+  |
+  |  |           Save gym             |  |  <- disabled until a pin exists
+  |  +--------------------------------+  |     -> "Saved ✓" after save;
+  |--------------------------------------|     restarts region monitoring
+  |  [|||] Check in   [=] Stats  (o) Gym |
+  '--------------------------------------'
+
+Before any pin is dropped (map overlay hint):
+
+  |  .  ( Long-press your gym's entrance |
+  |  .       to drop a pin )             |  <- thinMaterial capsule, top
