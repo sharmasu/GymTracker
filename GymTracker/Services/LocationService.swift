@@ -18,6 +18,11 @@ import Foundation
 
 // MARK: - Pure core
 
+enum AutoCheckInPreference {
+    /// A missing preference means automatic check-in is on; a saved choice wins.
+    static func isEnabled(storedValue: Bool?) -> Bool { storedValue ?? true }
+}
+
 /// App-level view of location authorization (maps 1:1 to the five cases the
 /// permission gate handles).
 enum LocationAuthState: String, CaseIterable, Sendable {
@@ -59,6 +64,43 @@ struct GeofenceSpec: Equatable, Sendable {
     }
 }
 
+enum GymBoundaryState: Sendable {
+    case unknown
+    case inside
+    case outside
+}
+
+struct LocationFix: Equatable, Sendable {
+    var latitude: Double
+    var longitude: Double
+    var horizontalAccuracy: Double
+    var timestamp: Date
+}
+
+enum GymPinCalibration {
+    enum Rejection: String, Equatable {
+        case invalid
+        case stale
+        case inaccurate
+        case tooFar
+    }
+
+    static func rejection(for fix: LocationFix, gym: GeofenceSpec, now: Date) -> Rejection? {
+        guard (-90...90).contains(fix.latitude), (-180...180).contains(fix.longitude),
+              fix.latitude.isFinite, fix.longitude.isFinite else { return .invalid }
+        guard (0...30).contains(now.timeIntervalSince(fix.timestamp)) else { return .stale }
+        guard fix.horizontalAccuracy > 0, fix.horizontalAccuracy <= 50 else { return .inaccurate }
+        let latitudeDistance = (fix.latitude - gym.latitude) * .pi / 180
+        let longitudeDistance = (fix.longitude - gym.longitude) * .pi / 180
+        let latitudeA = gym.latitude * .pi / 180
+        let latitudeB = fix.latitude * .pi / 180
+        let a = pow(sin(latitudeDistance / 2), 2)
+              + cos(latitudeA) * cos(latitudeB) * pow(sin(longitudeDistance / 2), 2)
+        let distance = 6_371_000 * 2 * atan2(sqrt(a), sqrt(max(0, 1 - a)))
+        return distance <= 250 ? nil : .tooFar
+    }
+}
+
 protocol LocationService: AnyObject {
     var onRegionEvent: ((RegionEvent) -> Void)? { get set }
     var onRegionState: ((Bool) -> Void)? { get set }
@@ -75,6 +117,7 @@ protocol LocationService: AnyObject {
 
     func startMonitoring(_ geofence: GeofenceSpec)
     func refreshRegionState()
+    func requestCurrentLocation(_ completion: @escaping (LocationFix?) -> Void)
     func stopMonitoring()
 }
 
@@ -90,6 +133,7 @@ final class MockLocationService: LocationService {
     private(set) var requestWhenInUseCount = 0
     private(set) var requestAlwaysCount = 0
     private(set) var refreshCount = 0
+    var nextLocationFix: LocationFix?
 
     init(authState: LocationAuthState = .authorizedAlways) {
         self.authState = authState
@@ -100,6 +144,9 @@ final class MockLocationService: LocationService {
     func refreshAuthorization() { refreshCount += 1; onAuthorizationChange?(authState) }
     func startMonitoring(_ geofence: GeofenceSpec) { monitored = geofence }
     func refreshRegionState() {}
+    func requestCurrentLocation(_ completion: @escaping (LocationFix?) -> Void) {
+        completion(nextLocationFix)
+    }
     func stopMonitoring() { monitored = nil }
 
     // Simulation helpers
@@ -118,6 +165,11 @@ final class MockLocationService: LocationService {
 
 #if (canImport(CoreLocation) || GT_FORCE_APPLE) && !GT_PURE_TESTS
 import CoreLocation
+import OSLog
+
+private enum RegionMonitorLog {
+    static let logger = Logger(subsystem: "GymTracker", category: "RegionMonitor")
+}
 
 extension LocationAuthState {
     init(_ status: CLAuthorizationStatus) {
@@ -147,6 +199,7 @@ final class CoreLocationService: NSObject, LocationService, CLLocationManagerDel
 
     private let manager = CLLocationManager()
     private var currentRegion: CLCircularRegion?
+    private var currentLocationCompletion: ((LocationFix?) -> Void)?
 
     override init() {
         super.init()
@@ -163,7 +216,10 @@ final class CoreLocationService: NSObject, LocationService, CLLocationManagerDel
 
     func startMonitoring(_ geofence: GeofenceSpec) {
         stopMonitoring()
-        guard CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self) else { return }
+        guard CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self) else {
+            RegionMonitorLog.logger.error("monitoring_unavailable")
+            return
+        }
         let center = CLLocationCoordinate2D(latitude: geofence.latitude, longitude: geofence.longitude)
         let radius = min(geofence.radiusMeters, manager.maximumRegionMonitoringDistance)
         let region = CLCircularRegion(center: center, radius: radius, identifier: geofence.identifier)
@@ -171,6 +227,7 @@ final class CoreLocationService: NSObject, LocationService, CLLocationManagerDel
         region.notifyOnExit = true
         currentRegion = region
         manager.startMonitoring(for: region)
+        RegionMonitorLog.logger.info("monitoring_started authorization=\(self.authState.rawValue, privacy: .public)")
         // Ask once for the current inside/outside state (helps phone-dies recovery).
         manager.requestState(for: region)
         if CLLocationManager.headingAvailable() { manager.startUpdatingHeading() }
@@ -187,20 +244,33 @@ final class CoreLocationService: NSObject, LocationService, CLLocationManagerDel
         manager.requestState(for: currentRegion)
     }
 
+    func requestCurrentLocation(_ completion: @escaping (LocationFix?) -> Void) {
+        guard authState == .authorizedAlways || authState == .whileUsing else {
+            completion(nil)
+            return
+        }
+        currentLocationCompletion = completion
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.requestLocation()
+    }
+
     // MARK: CLLocationManagerDelegate
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        RegionMonitorLog.logger.info("authorization_changed state=\(self.authState.rawValue, privacy: .public)")
         onAuthorizationChange?(authState)
     }
 
     func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {
         guard region.identifier == currentRegion?.identifier else { return }
+        RegionMonitorLog.logger.info("entry_delivered")
         onRegionState?(true)
         onRegionEvent?(.entered)
     }
 
     func locationManager(_ manager: CLLocationManager, didExitRegion region: CLRegion) {
         guard region.identifier == currentRegion?.identifier else { return }
+        RegionMonitorLog.logger.info("exit_delivered")
         onRegionState?(false)
         onRegionEvent?(.exited)
     }
@@ -210,6 +280,7 @@ final class CoreLocationService: NSObject, LocationService, CLLocationManagerDel
         // State requests confirm whether a delayed check-in may begin or finish.
         // A state report is distinct from a crossing event.
         guard region.identifier == currentRegion?.identifier else { return }
+        RegionMonitorLog.logger.info("state_delivered raw=\(state.rawValue)")
         if state == .inside { onRegionState?(true) }
         if state == .outside { onRegionState?(false) }
     }
@@ -220,12 +291,27 @@ final class CoreLocationService: NSObject, LocationService, CLLocationManagerDel
                                  timestamp: newHeading.timestamp))
     }
 
-    func locationManager(_ manager: CLLocationManager, monitoringDidFailFor region: CLRegion?,
-                         withError error: Error) {
-        // Surfaced via analytics by AppState if needed; keep silent here.
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let completion = currentLocationCompletion else { return }
+        currentLocationCompletion = nil
+        guard let location = locations.last else { completion(nil); return }
+        completion(LocationFix(latitude: location.coordinate.latitude,
+                               longitude: location.coordinate.longitude,
+                               horizontalAccuracy: location.horizontalAccuracy,
+                               timestamp: location.timestamp))
     }
 
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
+    func locationManager(_ manager: CLLocationManager, monitoringDidFailFor region: CLRegion?,
+                         withError error: Error) {
+        RegionMonitorLog.logger.error("monitoring_failed code=\((error as NSError).code)")
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        RegionMonitorLog.logger.error("location_failed code=\((error as NSError).code)")
+        let completion = currentLocationCompletion
+        currentLocationCompletion = nil
+        completion?(nil)
+    }
 }
 
 extension LocationService {

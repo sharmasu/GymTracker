@@ -18,6 +18,45 @@ enum VisitState: String, Codable, Sendable {
     case checkedIn
 }
 
+/// A shake is only a check-in shortcut while the existing Home action is available.
+enum ShakeCheckInGate {
+    static func canCheckIn(appIsActive: Bool, homeIsVisible: Bool,
+                           visitState: VisitState, hasGym: Bool) -> Bool {
+        appIsActive && homeIsVisible && visitState == .checkedOut && hasGym
+    }
+}
+
+/// Recognizes a deliberate back-and-forth movement from gravity-free acceleration samples.
+struct ShakeMotionDetector {
+    private var lastPeak: (x: Double, y: Double, z: Double, time: TimeInterval)?
+    private var reversals = 0
+    private var lastTriggerTime: TimeInterval = -.infinity
+
+    mutating func ingest(x: Double, y: Double, z: Double, at time: TimeInterval) -> Bool {
+        guard x * x + y * y + z * z >= 1.0 else { return false }
+        guard time - lastTriggerTime >= 2 else { return false }
+
+        guard let previous = lastPeak, time >= previous.time,
+              time - previous.time <= 0.8 else {
+            lastPeak = (x, y, z, time)
+            reversals = 0
+            return false
+        }
+
+        let dotProduct = x * previous.x + y * previous.y + z * previous.z
+        guard dotProduct < -0.5 else { return false }
+
+        lastPeak = (x, y, z, time)
+        reversals += 1
+        guard reversals >= 2 else { return false }
+
+        lastTriggerTime = time
+        lastPeak = nil
+        reversals = 0
+        return true
+    }
+}
+
 /// Geofence events delivered by `LocationService`.
 enum RegionEvent: String, Codable, Sendable {
     case entered
@@ -46,6 +85,56 @@ struct VisitSnapshot: Equatable, Hashable, Codable, Sendable, Identifiable {
     /// nil while the visit is open.
     var duration: TimeInterval? {
         DurationMath.duration(checkIn: checkInTime, checkOut: checkOutTime)
+    }
+}
+
+enum VisitMergeError: Error, Equatable, LocalizedError {
+    case notEnoughVisits
+    case openVisit
+    case differentDay
+    case differentGym
+    case invalidTime
+    case visitNotFound
+    case learnModeActive
+
+    var errorDescription: String? {
+        switch self {
+        case .notEnoughVisits: "Select at least two visits."
+        case .openVisit: "Check out before merging these visits."
+        case .differentDay: "Only visits from the same local calendar day can be merged."
+        case .differentGym: "Only visits to the same gym can be merged."
+        case .invalidTime: "A visit has an invalid check-in or check-out time."
+        case .visitNotFound: "A selected visit could not be found. Reopen visit history and try again."
+        case .learnModeActive: "Stop Learn Mode before merging visits."
+        }
+    }
+}
+
+struct VisitMergePlan {
+    let primaryID: UUID
+    let sourceIDs: [UUID]
+    let checkIn: Date
+    let checkOut: Date
+
+    init(_ visits: [VisitSnapshot], calendar: Calendar) throws {
+        guard visits.count >= 2 else { throw VisitMergeError.notEnoughVisits }
+        let sorted = visits.sorted {
+            $0.checkInTime == $1.checkInTime ? $0.id.uuidString < $1.id.uuidString
+                                             : $0.checkInTime < $1.checkInTime
+        }
+        let first = sorted[0]
+        guard sorted.allSatisfy({ $0.gymId == first.gymId }) else { throw VisitMergeError.differentGym }
+        guard sorted.allSatisfy({ calendar.isDate($0.checkInTime, inSameDayAs: first.checkInTime) }) else {
+            throw VisitMergeError.differentDay
+        }
+        guard sorted.allSatisfy({ $0.checkOutTime != nil }) else { throw VisitMergeError.openVisit }
+        guard sorted.allSatisfy({ ($0.checkOutTime ?? .distantPast) > $0.checkInTime }) else {
+            throw VisitMergeError.invalidTime
+        }
+        primaryID = first.id
+        sourceIDs = sorted.dropFirst().map(\.id)
+        checkIn = first.checkInTime
+        checkOut = sorted.compactMap(\.checkOutTime).max() ?? first.checkInTime
     }
 }
 

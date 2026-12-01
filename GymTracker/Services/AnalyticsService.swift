@@ -20,6 +20,38 @@ struct AnalyticsRecord: Equatable, Codable, Sendable {
     var payload: [String: String]
 }
 
+/// Durable, coordinate-free evidence for every automatic or manual checkout path.
+struct CheckoutTrace: Sendable {
+    enum Stage: String, Sendable {
+        case regionExit = "region_exit"
+        case outsideReported = "outside_reported"
+        case countdownStarted = "countdown_started"
+        case countdownCanceled = "countdown_canceled"
+        case deadlineChecked = "deadline_checked"
+        case drivingChecked = "driving_checked"
+        case checkoutRequested = "checkout_requested"
+        case checkoutSaved = "checkout_saved"
+        case checkoutSaveFailed = "checkout_save_failed"
+    }
+
+    let visitID: UUID
+    let stage: Stage
+    let isOutside: Bool
+    var isDriving: Bool?
+    var deadline: Date?
+    var source: String?
+
+    func record(in analytics: AnalyticsService) {
+        var payload = ["visit_id": visitID.uuidString,
+                       "stage": stage.rawValue,
+                       "outside": String(isOutside)]
+        if let isDriving { payload["driving"] = String(isDriving) }
+        if let deadline { payload["deadline"] = ISO8601DateFormatter().string(from: deadline) }
+        if let source { payload["source"] = source }
+        analytics.log("checkout_trace", payload)
+    }
+}
+
 enum AnalyticsRetention {
     /// Rows strictly older than this are purged.
     static func cutoff(olderThanDays days: Int, now: Date) -> Date {
@@ -48,6 +80,13 @@ protocol AnalyticsService: AnyObject {
 
 extension AnalyticsService {
     func log(_ name: String) { log(name, [:]) }
+}
+
+/// Records the UI action independently of the FTMS capture file, which may fail to open.
+enum FTMSCaptureDiagnostics {
+    static func recordTap(machineID: UUID, in analytics: AnalyticsService) {
+        analytics.log("ftms_capture_tapped", ["machine_id": machineID.uuidString])
+    }
 }
 
 /// Pure, thread-safe append-only buffer. Used on Linux tests and as a
@@ -100,6 +139,11 @@ final class SpyAnalyticsService: AnalyticsService {
 
 #if (canImport(SwiftData) || GT_FORCE_APPLE) && !GT_PURE_TESTS
 import SwiftData
+import OSLog
+
+private enum AnalyticsLog {
+    static let logger = Logger(subsystem: "GymTracker", category: "Analytics")
+}
 
 /// Append-only log table.
 @Model
@@ -128,7 +172,11 @@ final class SwiftDataAnalyticsService: AnalyticsService {
 
     func log(_ name: String, _ payload: [String: String]) {
         context.insert(AnalyticsEvent(eventName: name, payload: payload))
-        try? context.save()
+        do {
+            try context.save()
+        } catch {
+            AnalyticsLog.logger.error("analytics_save_failed event=\(name, privacy: .public) code=\((error as NSError).code)")
+        }
     }
 
     @discardableResult

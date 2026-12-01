@@ -15,8 +15,13 @@ trap 'rm -rf "$TEST_TMP"' EXIT
 PURE_SOURCES=(
   "$SRC/Models/ActivityType.swift"
   "$SRC/Models/VisitState.swift"
+  "$SRC/Models/WorkoutDraft.swift"
+  "$SRC/Models/LearnMode.swift"
+  "$SRC/Models/MachineAssociation.swift"
+  "$SRC/Services/PositionSuggestion.swift"
   "$SRC/Services/LocationService.swift"
   "$SRC/Services/ActivityInferenceService.swift"
+  "$SRC/Services/DrivingEvidenceService.swift"
   "$SRC/Services/AnalyticsService.swift"
   "$SRC/Services/SyncProvider.swift"
   "$SRC/State/AppState.swift"

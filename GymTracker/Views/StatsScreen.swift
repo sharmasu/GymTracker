@@ -63,6 +63,9 @@ struct StatsScreen: View {
 
                     Section("When you go") {
                         WeekdayHeatmap(counts: heat)
+                        Text("Days with a check-in; multiple visits on one day count once.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
 
                     Section("Personal bests") {
@@ -83,7 +86,7 @@ struct StatsScreen: View {
                         NavigationLink {
                             VisitHistoryScreen()
                         } label: {
-                            Label("Review and edit visits", systemImage: "clock.arrow.circlepath")
+                            Label("Review visits and activities", systemImage: "clock.arrow.circlepath")
                         }
                     }
 
@@ -138,7 +141,7 @@ private struct WeekdayHeatmap: View {
                     Text(labels[i]).font(.caption2).foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(Reveal.weekdayNames[i]): \(counts[i]) visits")
+                .accessibilityLabel("\(Reveal.weekdayNames[i]): \(counts[i]) gym days")
             }
         }
         .padding(.vertical, 4)

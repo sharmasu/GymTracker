@@ -60,6 +60,7 @@ struct GymTrackerApp: App {
 struct RootView: View {
     @Environment(AppState.self) private var app
     @Environment(\.scenePhase) private var scenePhase
+    @State private var learnMode = LearnModeRecorder()
 
     /// Always permission, or the user explicitly chose manual mode.
     private var passesPermissionGate: Bool {
@@ -84,6 +85,7 @@ struct RootView: View {
             }
         }
         .animation(.default, value: passesPermissionGate)
+        .environment(learnMode)
         .alert("Visit storage error", isPresented: Binding(
             get: { app.persistenceError != nil },
             set: { if !$0 { app.persistenceError = nil } })) {
@@ -96,18 +98,24 @@ struct RootView: View {
             BarcodeAccessView()
         }
         .onAppear {
+            app.onVisitClosed = { learnMode.stop(reason: "visit_ended") }
             if scenePhase == .active {
                 app.setAppActive(true)
                 app.configureBarcodeReminder()
             }
         }
         .onChange(of: scenePhase) { _, phase in
+            LearnModeLog.logger.info("scene_changed active=\(phase == .active) learn_active=\(learnMode.activeSessionID != nil)")
             app.setAppActive(phase == .active)
             if phase == .active {
+                learnMode.refreshActiveSteps()
                 app.refreshAuthorization()
                 app.restoreOpenVisit()   // phone-dies / relaunch recovery
                 app.configureBarcodeReminder()
             }
+        }
+        .onChange(of: app.visitState) { _, state in
+            if state == .checkedOut { learnMode.stop(reason: "visit_ended") }
         }
     }
 }

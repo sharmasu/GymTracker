@@ -21,6 +21,8 @@ final class ZoneEvent {
     /// 0...1. Below `ActivityGuess.confirmationThreshold` the UI asks for a one-tap confirm.
     var confidence: Double
     var sourceRaw: String
+    /// Optional private note about this recorded activity segment.
+    var note: String?
 
     init(id: UUID = UUID(), visitId: UUID, zoneId: UUID, activity: ActivityType,
          start: Date = .now, end: Date? = nil, confidence: Double, source: ZoneEventSource) {
@@ -32,6 +34,7 @@ final class ZoneEvent {
         self.endTime = end
         self.confidence = min(max(confidence, 0), 1)
         self.sourceRaw = source.rawValue
+        self.note = nil
     }
 
     var activityType: ActivityType {

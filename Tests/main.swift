@@ -144,6 +144,36 @@ test("manual check-in/out obey the same guards") {
     try expectEqual(core.manualCheckOut(now: d(2026, 11, 2, 8))?.duration, 3600)
 }
 
+test("shake check-in is eligible only on active checked-out Home with a saved gym") {
+    try expect(ShakeCheckInGate.canCheckIn(appIsActive: true, homeIsVisible: true,
+                                           visitState: .checkedOut, hasGym: true))
+    try expect(!ShakeCheckInGate.canCheckIn(appIsActive: false, homeIsVisible: true,
+                                            visitState: .checkedOut, hasGym: true))
+    try expect(!ShakeCheckInGate.canCheckIn(appIsActive: true, homeIsVisible: false,
+                                            visitState: .checkedOut, hasGym: true))
+    try expect(!ShakeCheckInGate.canCheckIn(appIsActive: true, homeIsVisible: true,
+                                            visitState: .checkedIn, hasGym: true))
+    try expect(!ShakeCheckInGate.canCheckIn(appIsActive: true, homeIsVisible: true,
+                                            visitState: .checkedOut, hasGym: false))
+}
+
+test("deliberate alternating phone motion detects one shake") {
+    var detector = ShakeMotionDetector()
+    try expect(!detector.ingest(x: 1.1, y: 0, z: 0, at: 0))
+    try expect(!detector.ingest(x: 1.0, y: 0, z: 0, at: 0.06))
+    try expect(!detector.ingest(x: -1.2, y: 0, z: 0, at: 0.22))
+    try expect(detector.ingest(x: 1.1, y: 0, z: 0, at: 0.43))
+    try expect(!detector.ingest(x: -1.2, y: 0, z: 0, at: 0.62))
+}
+
+test("a jolt and widely spaced motion do not check in") {
+    var detector = ShakeMotionDetector()
+    try expect(!detector.ingest(x: 1.3, y: 0, z: 0, at: 0))
+    try expect(!detector.ingest(x: 0.3, y: 0, z: 0, at: 0.2))
+    try expect(!detector.ingest(x: -1.2, y: 0, z: 0, at: 2))
+    try expect(!detector.ingest(x: 1.2, y: 0, z: 0, at: 4))
+}
+
 test("restore on launch re-adopts an open visit (phone-dies recovery)") {
     var core = VisitSessionCore()
     let open = visit(d(2026, 11, 2, 7), minutes: nil)
@@ -178,20 +208,140 @@ test("MockLocationService drives the core via onRegionEvent") {
 
 group("Delayed auto check-in")
 
-test("pending check-in becomes eligible after ten minutes and uses opening time") {
+test("manual check-in pin calibration requires a fresh accurate nearby fix") {
+    let now = d(2026, 11, 2, 7)
+    let gym = GeofenceSpec(identifier: gymId.uuidString, latitude: 38.0,
+                           longitude: -77.0, radiusMeters: 65)
+    let good = LocationFix(latitude: 38.001, longitude: -77.0,
+                           horizontalAccuracy: 25, timestamp: now)
+    try expectEqual(GymPinCalibration.rejection(for: good, gym: gym, now: now), nil)
+    var poor = good
+    poor.horizontalAccuracy = 100
+    try expectEqual(GymPinCalibration.rejection(for: poor, gym: gym, now: now), .inaccurate)
+    var old = good
+    old.timestamp = now.addingTimeInterval(-90)
+    try expectEqual(GymPinCalibration.rejection(for: old, gym: gym, now: now), .stale)
+    var far = good
+    far.latitude = 38.01
+    try expectEqual(GymPinCalibration.rejection(for: far, gym: gym, now: now), .tooFar)
+}
+
+test("automatic check-in defaults on without overriding an explicit choice") {
+    try expect(AutoCheckInPreference.isEnabled(storedValue: nil))
+    try expect(AutoCheckInPreference.isEnabled(storedValue: true))
+    try expect(!AutoCheckInPreference.isEnabled(storedValue: false))
+}
+
+test("pending check-in becomes eligible after five minutes and uses arrival time") {
     var pending = DelayedCheckIn()
     let openedAt = d(2026, 11, 2, 7)
     pending.start(at: openedAt)
-    try expectEqual(pending.deadline, d(2026, 11, 2, 7, 10))
-    try expect(pending.eligibleStart(at: d(2026, 11, 2, 7, 9)) == nil)
-    try expectEqual(pending.eligibleStart(at: d(2026, 11, 2, 7, 10)), openedAt)
+    try expectEqual(pending.deadline, d(2026, 11, 2, 7, 5))
+    try expect(pending.eligibleStart(at: d(2026, 11, 2, 7, 4)) == nil)
+    try expectEqual(pending.eligibleStart(at: d(2026, 11, 2, 7, 5)), openedAt)
 }
 
 test("repeated inside reports do not restart the countdown") {
     var pending = DelayedCheckIn()
     pending.start(at: d(2026, 11, 2, 7))
     pending.start(at: d(2026, 11, 2, 7, 5))
-    try expectEqual(pending.deadline, d(2026, 11, 2, 7, 10))
+    try expectEqual(pending.deadline, d(2026, 11, 2, 7, 5))
+}
+
+group("Delayed auto check-out")
+
+test("automatic boundary state machine never starts exit without an open visit") {
+    try expectEqual(AutomaticVisitAction.decide(inside: false, hasOpenVisit: false,
+                                                autoCheckInEnabled: true, hasAlwaysPermission: true), .cancelEntry)
+    try expectEqual(AutomaticVisitAction.decide(inside: false, hasOpenVisit: true,
+                                                autoCheckInEnabled: true, hasAlwaysPermission: true), .waitOutside)
+    try expectEqual(AutomaticVisitAction.decide(inside: true, hasOpenVisit: true,
+                                                autoCheckInEnabled: true, hasAlwaysPermission: true), .cancelExit)
+    try expectEqual(AutomaticVisitAction.decide(inside: true, hasOpenVisit: false,
+                                                autoCheckInEnabled: true, hasAlwaysPermission: true), .waitInside)
+}
+
+test("configurable check-in and check-out delays set the deadlines") {
+    let start = d(2026, 11, 2, 8)
+    var entry = DelayedCheckIn()
+    entry.start(at: start, delayMinutes: 8)
+    try expectEqual(entry.deadline, start.addingTimeInterval(480))
+    var exit = DelayedCheckOut()
+    exit.start(visitID: UUID(), at: start, delayMinutes: 12)
+    try expectEqual(exit.deadline, start.addingTimeInterval(720))
+}
+
+test("outside alone does not close a visit even after the delay") {
+    let id = UUID()
+    let start = d(2026, 11, 2, 8)
+    var pending = DelayedCheckOut()
+    pending.start(visitID: id, at: start)
+    try expect(pending.eligibleEnd(for: id, at: start.addingTimeInterval(600),
+                                   isOutside: true, isDriving: false) == nil)
+    try expect(pending.eligibleEnd(for: id, at: start.addingTimeInterval(60),
+                                   isOutside: true, isDriving: true) == nil)
+    try expectEqual(pending.eligibleEnd(for: id, at: start.addingTimeInterval(300),
+                                        isOutside: true, isDriving: true), start.addingTimeInterval(300))
+}
+
+test("countdown rounds up remaining seconds and never shows negative time") {
+    let deadline = d(2026, 11, 30, 12, 5)
+    try expectEqual(BoundaryCountdown.remainingSeconds(until: deadline, at: d(2026, 11, 30, 12)), 300)
+    try expectEqual(BoundaryCountdown.remainingSeconds(until: deadline, at: deadline.addingTimeInterval(-0.1)), 1)
+    try expectEqual(BoundaryCountdown.remainingSeconds(until: deadline, at: deadline.addingTimeInterval(2)), 0)
+    try expectEqual(BoundaryCountdown.label(until: deadline, at: d(2026, 11, 30, 12)), "5:00")
+}
+
+test("outside for five minutes without driving keeps the matching visit open") {
+    let visitID = UUID()
+    let start = d(2026, 11, 2, 8)
+    var pending = DelayedCheckOut()
+    pending.start(visitID: visitID, at: start)
+    try expect(pending.eligibleEnd(for: visitID, at: start.addingTimeInterval(299),
+                                   isOutside: true, isDriving: false) == nil)
+    try expect(pending.eligibleEnd(for: visitID, at: start.addingTimeInterval(600),
+                                   isOutside: true, isDriving: false) == nil)
+}
+
+test("driving corroborates only a completed outside countdown for the matching visit") {
+    let visitID = UUID()
+    let start = d(2026, 11, 2, 8)
+    var pending = DelayedCheckOut()
+    pending.start(visitID: visitID, at: start)
+    try expect(pending.eligibleEnd(for: visitID, at: start.addingTimeInterval(60),
+                                   isOutside: false, isDriving: true) == nil)
+    try expect(pending.eligibleEnd(for: visitID, at: start.addingTimeInterval(60),
+                                   isOutside: true, isDriving: true) == nil)
+    try expect(pending.eligibleEnd(for: UUID(), at: start.addingTimeInterval(600),
+                                   isOutside: true, isDriving: true) == nil)
+    try expectEqual(pending.eligibleEnd(for: visitID, at: start.addingTimeInterval(600),
+                                        isOutside: true, isDriving: true), start.addingTimeInterval(600))
+}
+
+test("re-entering cancels pending check-out") {
+    let visitID = UUID()
+    let start = d(2026, 11, 2, 8)
+    var pending = DelayedCheckOut()
+    pending.start(visitID: visitID, at: start)
+    pending.start(visitID: visitID, at: start.addingTimeInterval(120))
+    try expectEqual(pending.deadline, start.addingTimeInterval(300))
+    pending.cancel()
+    try expect(pending.eligibleEnd(for: visitID, at: start.addingTimeInterval(600),
+                                   isOutside: true, isDriving: false) == nil)
+}
+
+test("pending check-out survives encoding for process restart") {
+    let visitID = UUID()
+    var pending = DelayedCheckOut()
+    pending.start(visitID: visitID, at: d(2026, 11, 2, 8))
+    let restored = try JSONDecoder().decode(DelayedCheckOut.self, from: JSONEncoder().encode(pending))
+    try expectEqual(restored, pending)
+}
+
+test("automotive evidence requires high confidence") {
+    try expect(!DrivingEvidence.qualifies(MotionSample(automotive: true, confidence: .medium)))
+    try expect(DrivingEvidence.qualifies(MotionSample(automotive: true, confidence: .high)))
+    try expect(!DrivingEvidence.qualifies(MotionSample(walking: true, confidence: .high)))
 }
 
 test("leaving the gym cancels pending auto check-in") {
@@ -322,6 +472,24 @@ test("elapsed ticker never negative") {
 // MARK: - 4. Analytics buffer
 
 group("Analytics buffer")
+
+test("checkout trace records visit identity and decision evidence without coordinates") {
+    let analytics = InMemoryAnalyticsBuffer(clock: { d(2026, 12, 1, 9) })
+    let visitID = UUID()
+    CheckoutTrace(visitID: visitID, stage: .drivingChecked, isOutside: true,
+                  isDriving: false, deadline: d(2026, 12, 1, 9, 5))
+        .record(in: analytics)
+    guard let record = analytics.records.first else {
+        throw TestFailure(description: "missing checkout trace")
+    }
+    try expectEqual(record.eventName, "checkout_trace")
+    try expectEqual(record.payload["visit_id"], visitID.uuidString)
+    try expectEqual(record.payload["stage"], "driving_checked")
+    try expectEqual(record.payload["outside"], "true")
+    try expectEqual(record.payload["driving"], "false")
+    try expectEqual(record.payload["deadline"], "2026-12-01T14:05:00Z")
+    try expect(record.payload["latitude"] == nil && record.payload["longitude"] == nil)
+}
 
 test("append-only: events accumulate in order with payload") {
     var t = d(2026, 11, 1)
@@ -456,6 +624,54 @@ test("stats: monthly rollup, heatmap, personal bests") {
     try expectEqual(pb.longestStreak, 3)
 }
 
+test("weekday heatmap counts a gym day once despite nearby or separate visits") {
+    let sameDay = [
+        visit(d(2026, 11, 2, 7), minutes: 60),
+        visit(d(2026, 11, 2, 8, 2), minutes: 1),
+        visit(d(2026, 11, 2, 18), minutes: 45),
+        visit(d(2026, 11, 3, 7), minutes: 30)
+    ]
+    try expectEqual(VisitStats.weekdayHeatmap(sameDay, calendar: cal), [0, 1, 1, 0, 0, 0, 0])
+}
+
+test("visit merge spans selected visits and keeps earliest stable identity") {
+    let first = visit(d(2026, 12, 1, 7, 25), minutes: 8)
+    let second = visit(d(2026, 12, 1, 7, 40), minutes: 13)
+    let third = visit(d(2026, 12, 1, 8, 38), minutes: 14)
+    let plan = try VisitMergePlan([third, first, second], calendar: cal)
+    try expectEqual(plan.primaryID, first.id)
+    try expectEqual(plan.sourceIDs, [second.id, third.id])
+    try expectEqual(plan.checkIn, first.checkInTime)
+    try expectEqual(plan.checkOut, third.checkOutTime)
+}
+
+test("visit merge rejects an open visit and a different day") {
+    let first = visit(d(2026, 12, 1, 7), minutes: 20)
+    let open = visit(d(2026, 12, 1, 8), minutes: nil)
+    let tomorrow = visit(d(2026, 12, 2, 7), minutes: 20)
+    do {
+        _ = try VisitMergePlan([first, open], calendar: cal)
+        throw TestFailure(description: "open visit should not merge")
+    } catch VisitMergeError.openVisit {}
+    do {
+        _ = try VisitMergePlan([first, tomorrow], calendar: cal)
+        throw TestFailure(description: "different days should not merge")
+    } catch VisitMergeError.differentDay {}
+}
+
+test("visit merge reassigns Learn Mode reports without changing evidence") {
+    let retainedID = UUID()
+    let oldID = UUID()
+    var session = LearnSession(visitID: oldID, startedAt: d(2026, 12, 1, 8))
+    session.samples = [LearnSample(time: d(2026, 12, 1, 8, 1), steps: 30,
+                                   latitude: nil, longitude: nil,
+                                   horizontalAccuracy: nil, locationAgeSeconds: nil)]
+    let result = LearnSessionMerge.reassign([session], from: [oldID], to: retainedID)
+    try expectEqual(result[0].id, session.id)
+    try expectEqual(result[0].visitID, retainedID)
+    try expectEqual(result[0].samples, session.samples)
+}
+
 test("CSV export escapes and orders rows") {
     let v = visit(d(2026, 11, 2, 7), minutes: 61, streak: 1)
     let csv = CSVExport.visits([v], gymName: { _ in "Gold's, Arlington" })
@@ -565,6 +781,395 @@ await testAsync("FixedActivityInference replays its script") {
 }
 
 // MARK: - Report
+
+group("Positions and suggestions")
+
+let treadmill = UUID()
+let track = UUID()
+let saturday = 7
+let positionRows = [
+    PositionRecord(id: treadmill, name: "Treadmill 3", code: " MACHINE-123 ", usualActivity: .inclineWalk),
+    PositionRecord(id: track, name: "Indoor track", code: nil, usualActivity: .farmerWalk)
+]
+
+test("machine code match trims whitespace and preserves stable position identity") {
+    try expectEqual(PositionMatcher.matches(code: "MACHINE-123", positions: positionRows).map(\.id), [treadmill])
+}
+
+test("duplicate machine codes return every candidate instead of choosing one") {
+    let duplicate = PositionRecord(id: UUID(), name: "Treadmill 4", code: "MACHINE-123", usualActivity: nil)
+    try expectEqual(PositionMatcher.matches(code: "MACHINE-123", positions: positionRows + [duplicate]).count, 2)
+}
+
+test("retired positions do not match new scans") {
+    let retired = PositionRecord(id: treadmill, name: "Treadmill 3", code: "MACHINE-123", usualActivity: nil, isRetired: true)
+    try expect(PositionMatcher.matches(code: "MACHINE-123", positions: [retired]).isEmpty)
+}
+
+test("same weekday confirmed activity outranks other days") {
+    let logs = [
+        PositionActivityLog(positionID: treadmill, activity: .cycling, weekday: 7, date: d(2026, 11, 21)),
+        PositionActivityLog(positionID: treadmill, activity: .weights, weekday: 2, date: d(2026, 11, 23)),
+        PositionActivityLog(positionID: treadmill, activity: .weights, weekday: 3, date: d(2026, 11, 24))
+    ]
+    let suggestion = PositionSuggester.activity(for: treadmill, history: logs, weekday: saturday, usualActivity: .inclineWalk)
+    try expectEqual(suggestion?.activity, .cycling)
+    try expectEqual(suggestion?.reason, .sameWeekday)
+}
+
+test("usual activity is used when position has no history") {
+    let suggestion = PositionSuggester.activity(for: track, history: [], weekday: saturday, usualActivity: .farmerWalk)
+    try expectEqual(suggestion?.activity, .farmerWalk)
+    try expectEqual(suggestion?.reason, .usualActivity)
+}
+
+test("current visit does not become previous-visit evidence") {
+    let currentVisit = UUID()
+    let logs = [PositionActivityLog(visitID: currentVisit, positionID: treadmill,
+                                    activity: .cycling, weekday: saturday,
+                                    date: d(2026, 11, 28))]
+    let suggestion = PositionSuggester.activity(for: treadmill, history: logs,
+                                                weekday: saturday, usualActivity: .inclineWalk,
+                                                excludingVisitID: currentVisit)
+    try expectEqual(suggestion?.activity, .inclineWalk)
+    try expectEqual(suggestion?.reason, .usualActivity)
+    let oneEarlierVisit = PositionActivityLog(positionID: treadmill,
+                                              activity: .inclineWalk, weekday: saturday,
+                                              date: d(2026, 11, 21))
+    try expect(PositionSuggester.position(from: positionRows,
+                                         history: [oneEarlierVisit] + logs,
+                                         weekday: saturday,
+                                         excludingVisitID: currentVisit) == nil)
+}
+
+test("equal weekday counts choose the more recent confirmed activity") {
+    let logs = [
+        PositionActivityLog(positionID: treadmill, activity: .weights,
+                            weekday: saturday, date: d(2026, 11, 14)),
+        PositionActivityLog(positionID: treadmill, activity: .cycling,
+                            weekday: saturday, date: d(2026, 11, 21))
+    ]
+    try expectEqual(PositionSuggester.activity(for: treadmill, history: logs,
+                                               weekday: saturday, usualActivity: nil)?.activity, .cycling)
+}
+
+test("tied position evidence gives no automatic prompt") {
+    let logs = [
+        PositionActivityLog(positionID: treadmill, activity: .inclineWalk, weekday: saturday, date: d(2026, 11, 7)),
+        PositionActivityLog(positionID: treadmill, activity: .inclineWalk, weekday: saturday, date: d(2026, 11, 14)),
+        PositionActivityLog(positionID: track, activity: .farmerWalk, weekday: saturday, date: d(2026, 11, 7)),
+        PositionActivityLog(positionID: track, activity: .farmerWalk, weekday: saturday, date: d(2026, 11, 14))
+    ]
+    try expect(PositionSuggester.position(from: positionRows, history: logs, weekday: saturday) == nil)
+}
+
+test("automatic position suggestion needs repeated same-weekday evidence") {
+    let one = [PositionActivityLog(positionID: treadmill, activity: .inclineWalk, weekday: 7, date: d(2026, 11, 21))]
+    try expect(PositionSuggester.position(from: positionRows, history: one, weekday: saturday) == nil)
+    let two = one + [PositionActivityLog(positionID: treadmill, activity: .inclineWalk, weekday: 7, date: d(2026, 11, 14))]
+    try expectEqual(PositionSuggester.position(from: positionRows, history: two, weekday: saturday)?.positionID, treadmill)
+}
+
+test("pausing twice in one visit does not count as two visits for a position prompt") {
+    let oneVisit = UUID()
+    let logs = [
+        PositionActivityLog(visitID: oneVisit, positionID: treadmill, activity: .inclineWalk,
+                            weekday: saturday, date: d(2026, 11, 21, 10)),
+        PositionActivityLog(visitID: oneVisit, positionID: treadmill, activity: .inclineWalk,
+                            weekday: saturday, date: d(2026, 11, 21, 11))
+    ]
+    try expect(PositionSuggester.position(from: positionRows, history: logs, weekday: saturday) == nil)
+}
+
+test("legacy activity events with unknown zone IDs do not influence position suggestions") {
+    let legacy = [PositionActivityLog(positionID: UUID(), activity: .cycling, weekday: 7, date: d(2026, 11, 21))]
+    try expectEqual(PositionSuggester.activity(for: treadmill, history: legacy, weekday: saturday, usualActivity: .inclineWalk)?.activity, .inclineWalk)
+    try expect(PositionSuggester.position(from: positionRows, history: legacy, weekday: saturday) == nil)
+}
+
+test("activity segment starts only on an explicit start action") {
+    var session = ActivitySessionCore()
+    try expect(session.active == nil)
+    let change = session.start(positionID: treadmill, activity: .inclineWalk, at: d(2026, 11, 28, 10))
+    try expect(change.closed == nil)
+    try expectEqual(session.active?.positionID, treadmill)
+}
+
+test("pausing closes the active segment and resume creates a new one") {
+    var session = ActivitySessionCore()
+    let first = session.start(positionID: treadmill, activity: .inclineWalk, at: d(2026, 11, 28, 10)).started
+    try expectEqual(session.pause()?.id, first.id)
+    try expect(session.active == nil)
+    let resumed = session.resume(at: d(2026, 11, 28, 10, 10))
+    try expectEqual(resumed?.positionID, treadmill)
+    try expect(resumed?.id != first.id)
+}
+
+test("switching positions closes the prior segment") {
+    var session = ActivitySessionCore()
+    let first = session.start(positionID: treadmill, activity: .inclineWalk, at: d(2026, 11, 28, 10)).started
+    let change = session.start(positionID: track, activity: .farmerWalk, at: d(2026, 11, 28, 11))
+    try expectEqual(change.closed?.id, first.id)
+    try expectEqual(change.started.positionID, track)
+}
+
+test("finishing and restoring a segment keep its stable ID") {
+    var session = ActivitySessionCore()
+    let first = session.start(positionID: treadmill, activity: .inclineWalk, at: d(2026, 11, 28, 10)).started
+    var restored = ActivitySessionCore()
+    restored.restore(first)
+    try expectEqual(restored.finish()?.id, first.id)
+    try expect(restored.active == nil)
+}
+
+group("Workout drafts")
+
+test("plain English incline routine extracts explicit metrics and leaves maximum unknown") {
+    let text = "I walk on a treadmill for 60 mins. Every 3 mins I raise incline by 3 points until max incline, then reduce by 3 points to 0."
+    let draft = WorkoutDraftParser.parse(name: "Incline workout zone 3", description: text)
+    try expectEqual(draft.durationMinutes, 60)
+    try expectEqual(draft.intervalMinutes, 3)
+    try expectEqual(draft.inclineUpPoints, 3)
+    try expectEqual(draft.inclineDownPoints, 3)
+    try expect(draft.maximumIncline == nil)
+    try expectEqual(draft.setting, .treadmill)
+    try expectEqual(draft.originalDescription, text)
+}
+
+test("track workout preserves optional kettlebell choice and unknown duration") {
+    let draft = WorkoutDraftParser.parse(name: "Walking track", description: "I walk on the track either without weights or with kettle bells for x mins.")
+    try expectEqual(draft.setting, .track)
+    try expectEqual(draft.equipment, .optionalKettlebells)
+    try expect(draft.durationMinutes == nil)
+}
+
+test("track workout extracts an explicitly stated kettlebell weight") {
+    let draft = WorkoutDraftParser.parse(name: "Weighted walk", description: "Walk the track for 25 minutes with 20 lb kettle bells.")
+    try expectEqual(draft.weightAmount, 20)
+    try expectEqual(draft.weightUnit, "lb")
+}
+
+test("workout drafts survive local save and reload") {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = WorkoutDraftStore(url: directory.appending(path: "drafts.json"))
+    let draft = WorkoutDraftParser.parse(name: "Track walk", description: "Walk on track for 20 minutes with kettlebells")
+    try store.save([draft])
+    try expectEqual(store.load(), [draft])
+}
+
+group("Learn Mode")
+
+test("fifteen minutes of sustained steps suggests walking without naming a machine") {
+    let start = d(2026, 11, 30, 9)
+    var session = LearnSession(visitID: UUID(), startedAt: start)
+    session.samples = (0...5).map { index in
+        LearnSample(time: start.addingTimeInterval(Double(index) * 180), steps: index * 160,
+                    latitude: nil, longitude: nil, horizontalAccuracy: nil, locationAgeSeconds: nil)
+    }
+    try expectEqual(LearningAnalyzer.interpret(session), .walkingPattern)
+}
+
+test("poor indoor location fixes do not count as reliable position evidence") {
+    let start = d(2026, 11, 30, 9)
+    let samples = [
+        LearnSample(time: start, steps: 0, latitude: 38.0, longitude: -77.0,
+                    horizontalAccuracy: 30, locationAgeSeconds: 1),
+        LearnSample(time: start.addingTimeInterval(3), steps: 2, latitude: 38.0001, longitude: -77.0,
+                    horizontalAccuracy: 4, locationAgeSeconds: 20)
+    ]
+    try expectEqual(LearningAnalyzer.usableLocationCount(samples), 0)
+}
+
+test("learned period cannot duplicate an already recorded activity period") {
+    let start = d(2026, 11, 30, 9)
+    let event = ZoneEventSnapshot(id: UUID(), visitId: UUID(), zoneId: UUID(),
+                                  activityTypeRaw: ActivityType.inclineWalk.rawValue,
+                                  startTime: start.addingTimeInterval(300),
+                                  endTime: start.addingTimeInterval(600),
+                                  confidence: 1, sourceRaw: ZoneEventSource.confirmed.rawValue)
+    try expect(LearningAnalyzer.overlapsExistingActivity([event],
+                                                         from: start, to: start.addingTimeInterval(900)))
+    try expect(!LearningAnalyzer.overlapsExistingActivity([event],
+                                                          from: start.addingTimeInterval(900),
+                                                          to: start.addingTimeInterval(1200)))
+}
+
+test("learn samples survive local save and reload") {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = LearnSessionStore(url: directory.appending(path: "sessions.json"))
+    var session = LearnSession(visitID: UUID(), startedAt: d(2026, 11, 30, 9))
+    session.samples = [LearnSample(time: session.startedAt, steps: 0,
+                                   latitude: nil, longitude: nil,
+                                   horizontalAccuracy: nil, locationAgeSeconds: nil)]
+    try store.save([session])
+    try expectEqual(store.load(), [session])
+}
+
+test("older learn sessions decode without interruption metadata") {
+    let start = d(2026, 11, 30, 9)
+    let session = LearnSession(visitID: UUID(), startedAt: start)
+    let data = try JSONEncoder().encode([session])
+    let decoded = try JSONDecoder().decode([LearnSession].self, from: data)
+    try expectEqual(decoded.first?.wasInterrupted, nil)
+    try expectEqual(decoded.first?.visitID, session.visitID)
+}
+
+test("sparse step events can show walking without location fixes") {
+    let start = d(2026, 11, 30, 9)
+    var session = LearnSession(visitID: UUID(), startedAt: start)
+    session.endedAt = start.addingTimeInterval(20 * 60)
+    session.samples = [
+        LearnSample(time: start, steps: 0, latitude: nil, longitude: nil,
+                    horizontalAccuracy: nil, locationAgeSeconds: nil),
+        LearnSample(time: start.addingTimeInterval(20 * 60), steps: 800,
+                    latitude: nil, longitude: nil, horizontalAccuracy: nil, locationAgeSeconds: nil)
+    ]
+    try expectEqual(LearningAnalyzer.interpret(session), .walkingPattern)
+}
+
+test("reconciled steps may arrive out of timestamp order") {
+    let start = d(2026, 11, 30, 9)
+    var session = LearnSession(visitID: UUID(), startedAt: start)
+    session.endedAt = start.addingTimeInterval(20 * 60)
+    session.samples = [
+        LearnSample(time: start.addingTimeInterval(20 * 60), steps: 800,
+                    latitude: nil, longitude: nil, horizontalAccuracy: nil, locationAgeSeconds: nil),
+        LearnSample(time: start.addingTimeInterval(10 * 60), steps: 350,
+                    latitude: nil, longitude: nil, horizontalAccuracy: nil, locationAgeSeconds: nil)
+    ]
+    try expectEqual(LearningAnalyzer.interpret(session), .walkingPattern)
+}
+
+test("map path keeps accurate fixes and separates long gaps") {
+    let start = d(2026, 11, 30, 9)
+    let samples = [
+        LearnSample(time: start, steps: nil, latitude: 38.0, longitude: -77.0,
+                    horizontalAccuracy: 5, locationAgeSeconds: 0),
+        LearnSample(time: start.addingTimeInterval(8), steps: nil,
+                    latitude: 38.00001, longitude: -77.0,
+                    horizontalAccuracy: 5, locationAgeSeconds: 0),
+        LearnSample(time: start.addingTimeInterval(120), steps: nil,
+                    latitude: 38.00002, longitude: -77.0,
+                    horizontalAccuracy: 5, locationAgeSeconds: 0),
+        LearnSample(time: start.addingTimeInterval(121), steps: nil,
+                    latitude: 39.0, longitude: -77.0,
+                    horizontalAccuracy: 50, locationAgeSeconds: 0)
+    ]
+    let segments = LearningAnalyzer.pathSegments(samples)
+    try expectEqual(segments.map(\.count), [2, 1])
+    try expectEqual(LearningAnalyzer.usableLocationCount(samples), 3)
+}
+
+test("map path is empty when all indoor fixes are imprecise") {
+    let sample = LearnSample(time: d(2026, 11, 30, 9), steps: nil,
+                             latitude: 38, longitude: -77,
+                             horizontalAccuracy: 35, locationAgeSeconds: 0)
+    try expectEqual(LearningAnalyzer.pathSegments([sample]).count, 0)
+}
+
+group("Machine identification")
+
+test("FTMS capture tap is recorded before Bluetooth or capture file work") {
+    let machineID = UUID()
+    let analytics = InMemoryAnalyticsBuffer()
+    FTMSCaptureDiagnostics.recordTap(machineID: machineID, in: analytics)
+    try expectEqual(analytics.records.count, 1)
+    try expectEqual(analytics.records.first?.eventName, "ftms_capture_tapped")
+    try expectEqual(analytics.records.first?.payload["machine_id"], machineID.uuidString)
+}
+
+test("live FTMS feed follows the current machine and keeps the latest records") {
+    let first = UUID()
+    let second = UUID()
+    var feed = FTMSLiveFeed()
+    feed.begin(machineID: first)
+    for index in 0..<105 {
+        feed.append(FTMSCaptureRecord(machineID: first, event: "value", detail: "\(index)"))
+    }
+    try expectEqual(feed.records.count, 100)
+    try expectEqual(feed.records.first?.detail, "5")
+    feed.begin(machineID: second)
+    try expect(feed.records.isEmpty)
+    feed.append(FTMSCaptureRecord(machineID: first, event: "late"))
+    try expect(feed.records.isEmpty)
+}
+
+test("FTMS data characteristics classify known machine types") {
+    try expectEqual(FTMSMachineKind.classify(["2ACD"]), .treadmill)
+    try expectEqual(FTMSMachineKind.classify(["2AD2"]), .indoorBike)
+    try expectEqual(FTMSMachineKind.classify(["2AD1"]), .rower)
+    try expectEqual(FTMSMachineKind.classify(["2ACC"]), .other)
+}
+
+test("FTMS feature flags report the measurements a treadmill advertises") {
+    let flags = Data([0b0000_1101, 0b0001_0100, 0, 0, 0, 0, 0, 0])
+    let features = FTMSFeatures(data: flags)
+    try expectEqual(features?.measurements, ["Average speed", "Total distance", "Inclination", "Heart rate", "Elapsed time"])
+    try expectEqual(features?.rawMachineFlags, 0x140D)
+}
+
+test("FTMS feature flags reject incomplete values") {
+    try expectEqual(FTMSFeatures(data: Data([1, 0, 0])), nil)
+}
+
+test("FTMS capture stores raw records separately for each machine") {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = FTMSCaptureStore(url: directory.appending(path: "capture.jsonl"))
+    let first = UUID()
+    let second = UUID()
+    try store.append(FTMSCaptureRecord(machineID: first, event: "value",
+                                       characteristic: "2ACD", valueHex: "010203"))
+    try store.append(FTMSCaptureRecord(machineID: second, event: "value",
+                                       characteristic: "2AD2", valueHex: "A0B0"))
+    try expectEqual(store.load(machineID: first).map(\.valueHex), ["010203"])
+    try expectEqual(store.load(machineID: second).map(\.valueHex), ["A0B0"])
+    try expectEqual(store.loadAll().count, 2)
+}
+
+test("FTMS capture keeps a failed connection attempt for later diagnosis") {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = FTMSCaptureStore(url: directory.appending(path: "capture.jsonl"))
+    let machine = UUID()
+    try store.append(FTMSCaptureRecord(machineID: machine, event: "capture_requested"))
+    try store.append(FTMSCaptureRecord(machineID: machine, event: "capture_failed",
+                                       detail: "Stage: connection_failed; CBErrorDomain code 6"))
+    let restored = try store.load(machineID: machine)
+    try expectEqual(restored.map(\.event), ["capture_requested", "capture_failed"])
+    try expectEqual(restored.last?.detail, "Stage: connection_failed; CBErrorDomain code 6")
+}
+
+test("FTMS capture reports corrupt saved lines instead of silently discarding them") {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let store = FTMSCaptureStore(url: directory.appending(path: "capture.jsonl"))
+    try Data("not-json\n".utf8).write(to: store.url)
+    var didThrow = false
+    do { _ = try store.loadAll() } catch { didThrow = true }
+    try expectEqual(didThrow, true)
+}
+
+test("NFC text is trimmed and invalid payload is rejected") {
+    try expectEqual(MachineIdentity.normalizedNFC("  gym://machine/42  "), "gym://machine/42")
+    try expectEqual(MachineIdentity.normalizedNFC("\n"), nil)
+    try expectEqual(MachineIdentity.normalizedNFC(String(repeating: "x", count: 300)), nil)
+}
+
+test("machine associations persist and duplicate identities remain selectable") {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = MachineAssociationStore(url: directory.appending(path: "machines.json"))
+    let identity = MachineIdentity.nfc("gym://machine/42")
+    let links = [MachineAssociation(positionID: UUID(), identity: identity),
+                 MachineAssociation(positionID: UUID(), identity: identity)]
+    try store.save(links)
+    try expectEqual(store.load(), links)
+    try expectEqual(store.load().filter { $0.identity == identity }.count, 2)
+}
 
 var out = "GymTracker pure-core test results\n"
 out += "Run: \(ISO8601DateFormatter().string(from: Date()))  (fixture calendar: Gregorian, America/New_York)\n\n"

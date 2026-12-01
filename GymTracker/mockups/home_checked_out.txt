@@ -32,6 +32,7 @@ Shown when AppState.visitState == .checkedOut. FR-S4: one primary action.
   |  ||          Check in            ||  |  <- .borderedProminent, 50pt tall
   |  +================================+  |     manual fallback (geofence
   |                                      |     usually checks you in)
+  |  Or shake phone to check in          |  <- foreground Home only
   |  Auto check-out when you leave the   |  <- caption; in manual mode:
   |  gym zone.                           |  "Manual mode: tap Check out when
   |                                      |   you leave."

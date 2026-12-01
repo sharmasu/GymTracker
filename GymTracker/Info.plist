@@ -23,15 +23,23 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Take a photo of your gym membership card so you can keep it in the app.</string>
+	<string>Scan a machine code or photograph a membership card to save it in GymTracker.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Find nearby FTMS fitness machines when you choose to scan, so you can link one to a named gym position.</string>
+	<key>NFCReaderUsageDescription</key>
+	<string>Read a machine's NFC tag when you choose to tap it, so you can link it to a named gym position.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>to save your gym session duration to Apple Health as a workout, only if you turn this on</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>to detect when you enter and leave your gym</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>to show your gym on the map and detect when you arrive at it</string>
+	<string>to show your gym, detect arrival, and collect optional Learn Mode location evidence during a visit, including when the phone is locked</string>
 	<key>NSMotionUsageDescription</key>
-	<string>to tell cardio from lifting during a gym visit so your workout log fills itself in</string>
+	<string>to recognize a shake for check-in, suggest activity, and collect optional Learn Mode step patterns</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

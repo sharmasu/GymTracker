@@ -130,10 +130,13 @@ enum VisitStats {
                              averageSeconds: durations.isEmpty ? nil : total / Double(durations.count))
     }
 
-    /// Visits per weekday, index 0 = Sunday ... 6 = Saturday.
+    /// Distinct local gym days per weekday, index 0 = Sunday ... 6 = Saturday.
     static func weekdayHeatmap(_ visits: [VisitSnapshot], calendar: Calendar) -> [Int] {
         var buckets = Array(repeating: 0, count: 7)
-        for v in visits { buckets[(calendar.component(.weekday, from: v.checkInTime) - 1) % 7] += 1 }
+        let days = Set(visits.map { calendar.startOfDay(for: $0.checkInTime) })
+        for day in days {
+            buckets[calendar.component(.weekday, from: day) - 1] += 1
+        }
         return buckets
     }
 

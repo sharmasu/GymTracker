@@ -27,9 +27,16 @@ struct HomeScreen: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                if app.gym != nil {
+                    GymBoundaryIndicator()
+                        .padding(.horizontal)
+                        .padding(.top, 8)
+                }
                 Group {
                     if app.visitState == .checkedIn, let visit = app.openVisit {
-                        CheckedInPanel(checkIn: visit.checkInTime)
+                        ScrollView {
+                            CheckedInPanel(checkIn: visit.checkInTime)
+                        }
                     } else {
                         CheckedOutPanel(showsCheckInButton: true)
                     }
@@ -52,6 +59,38 @@ struct HomeScreen: View {
     }
 }
 
+@MainActor
+private struct GymBoundaryIndicator: View {
+    @Environment(AppState.self) private var app
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            switch app.gymBoundaryState {
+            case .inside:
+                Label("Inside saved gym boundary", systemImage: "location.circle.fill")
+                    .foregroundStyle(.green)
+            case .outside:
+                Label("Outside saved gym boundary", systemImage: "location.slash.circle")
+                    .foregroundStyle(.orange)
+            case .unknown:
+                Label(app.authState == .authorizedAlways
+                      ? "Gym boundary: waiting for location"
+                      : "Gym boundary: Always Location needed for automatic check-in",
+                      systemImage: "location.circle")
+                    .foregroundStyle(.secondary)
+            }
+            if let message = app.pinCalibrationMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.footnote)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
 // MARK: - Barcode access
 
 @MainActor
@@ -84,12 +123,12 @@ struct BarcodeAccessView: View {
         }
     }
 }
-
 // MARK: - Checked out: barcode
 
 @MainActor
 private struct CheckedOutPanel: View {
     @Environment(AppState.self) private var app
+    @Environment(\.scenePhase) private var scenePhase
     let showsCheckInButton: Bool
 
     @State private var zoom: CGFloat = 1
@@ -98,6 +137,7 @@ private struct CheckedOutPanel: View {
     @State private var brightnessBoost = false
     @State private var savedBrightness: CGFloat?
     @State private var showingCards = false
+    @State private var isVisible = false
 
     var body: some View {
         VStack(spacing: 20) {
@@ -128,9 +168,17 @@ private struct CheckedOutPanel: View {
 
             if showsCheckInButton {
                 if let deadline = app.autoCheckInDeadline {
-                    Text("Auto check-in at \(deadline.formatted(date: .omitted, time: .shortened))")
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        VStack(spacing: 4) {
+                            Label(BoundaryCountdown.remainingSeconds(until: deadline, at: context.date) > 0
+                                  ? "Automatic check-in in \(BoundaryCountdown.label(until: deadline, at: context.date))"
+                                  : "Confirming gym location for check-in", systemImage: "timer")
+                                .monospacedDigit()
+                            Text("You are inside the gym area. Check-in is due when the countdown ends if you remain inside. Tap Check in to start now.")
+                        }
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    }
                 }
                 Button {
                     app.checkIn(source: "manual")
@@ -142,15 +190,45 @@ private struct CheckedOutPanel: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(app.gym == nil)
 
+                if app.autoCheckInDeadline == nil, app.gym != nil {
+                    if !app.autoCheckInEnabled {
+                        Label("Automatic check-in is off. Enable it in Gym setup or check in now.", systemImage: "location.slash")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else if app.authState != .authorizedAlways {
+                        Label("Allow Always Location in Settings to use automatic check-in.", systemImage: "location.slash")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label("Waiting to detect you inside the gym area", systemImage: "location")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Text("A \(app.autoCheckInDelayMinutes)-minute countdown starts after your iPhone confirms you are inside. If you are already at the gym, check its saved map pin and boundary in Gym setup.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Text(app.authState == .authorizedAlways
-                     ? "Auto check-out when you leave the gym zone."
+                     ? "Auto check-out after \(app.autoCheckOutDelayMinutes) min outside with driving detected."
                      : "Manual mode: tap Check out when you leave.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
+        .background {
+            if showsCheckInButton && isVisible && !showingCards && !app.showBarcode
+                && app.pendingReveal == nil && scenePhase == .active {
+                ShakeCheckInView(onShake: handleShake)
+                    .frame(width: 1, height: 1)
+            }
+        }
+        .onAppear { isVisible = true }
         .onChange(of: brightnessBoost) { _, on in setBoost(on) }
-        .onDisappear { if brightnessBoost { brightnessBoost = false; setBoost(false) } }
+        .onDisappear {
+            isVisible = false
+            if brightnessBoost { brightnessBoost = false; setBoost(false) }
+        }
         .sheet(isPresented: $showingCards) {
             NavigationStack {
                 MembershipCardsScreen()
@@ -207,6 +285,22 @@ private struct CheckedOutPanel: View {
                     .buttonStyle(.borderedProminent)
             }
         }
+    }
+
+    private func handleShake() {
+        let appIsActive = scenePhase == .active
+        let homeIsVisible = isVisible && !showingCards && !app.showBarcode
+            && app.pendingReveal == nil
+        let hasGym = app.gym != nil
+        ShakeCheckInLog.logger.info("shake_received")
+        guard ShakeCheckInGate.canCheckIn(appIsActive: appIsActive,
+                                          homeIsVisible: homeIsVisible,
+                                          visitState: app.visitState, hasGym: hasGym) else {
+            ShakeCheckInLog.logger.info("shake_ignored active=\(appIsActive) visible=\(homeIsVisible) checked_out=\(app.visitState == .checkedOut) gym_present=\(hasGym)")
+            return
+        }
+        ShakeCheckInLog.logger.info("shake_accepted")
+        app.checkIn(source: "shake")
     }
 
     private func displayImage(for card: MembershipCard) -> UIImage? {
@@ -280,7 +374,34 @@ private struct CheckedInPanel: View {
                 }
             }
 
-            ActivityChip()
+            CurrentActivityCard()
+
+            if let visit = app.openVisit {
+                NavigationLink {
+                    NoteEditorSheet(title: "Visit note", initialText: visit.note ?? "") { text in
+                        try app.saveVisitNote(id: visit.id, text: text)
+                    }
+                } label: {
+                    Label(visit.note == nil ? "Add visit note" : "Edit visit note", systemImage: "note.text")
+                }
+            }
+
+            if let deadline = app.autoCheckOutDeadline {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    VStack(spacing: 4) {
+                        Label(BoundaryCountdown.remainingSeconds(until: deadline, at: context.date) > 0
+                              ? "Auto check-out in \(BoundaryCountdown.label(until: deadline, at: context.date))"
+                              : "Waiting for driving evidence outside the gym", systemImage: "timer")
+                            .monospacedDigit()
+                        Text("Tap Check out now, or stay outside until the countdown ends and driving is detected. iOS may deliver updates late.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.footnote)
+                }
+            }
+
+            LearnModeCard()
 
             Button {
                 app.showBarcode = true
@@ -288,8 +409,6 @@ private struct CheckedInPanel: View {
                 Label("Show membership barcode", systemImage: "barcode")
             }
             .buttonStyle(.bordered)
-
-            Spacer()
 
             Button(role: .destructive) {
                 app.checkOut(source: "manual")
@@ -301,7 +420,7 @@ private struct CheckedInPanel: View {
             .buttonStyle(.borderedProminent)
 
             Text(app.authState == .authorizedAlways
-                 ? "Or just leave — auto check-out may take 5–10 min."
+                 ? "Or leave and drive — check-out follows \(app.autoCheckOutDelayMinutes) minutes outside when driving is detected. iOS may deliver updates later."
                  : "Manual mode: tap when you leave.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -309,28 +428,45 @@ private struct CheckedInPanel: View {
     }
 }
 
-/// One-tap confirm/correct for a low-confidence CoreMotion guess.
 @MainActor
-private struct ActivityChip: View {
-    @Environment(AppState.self) private var app
+struct NoteEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let onSave: (String) throws -> Void
+    @State private var text: String
+    @State private var saveError: String?
+
+    init(title: String, initialText: String, onSave: @escaping (String) throws -> Void) {
+        self.title = title
+        self.onSave = onSave
+        _text = State(initialValue: initialText)
+    }
 
     var body: some View {
-        if let guess = app.lastActivityGuess, guess.activity != .other || guess.confidence > 0 {
-            HStack(spacing: 8) {
-                Image(systemName: guess.needsConfirmation ? "questionmark.circle" : "checkmark.circle.fill")
-                Text(guess.needsConfirmation ? "Looks like \(guess.activity.displayName)?" : guess.activity.displayName)
-                if guess.needsConfirmation {
-                    Button("Yes") { app.confirmActivity(guess.activity, source: .confirmed) }
-                    Menu("Change") {
-                        ForEach(ActivityType.allCases, id: \.self) { type in
-                            Button(type.displayName) { app.confirmActivity(type, source: .confirmed) }
-                        }
+        Form {
+            Section("Notes") {
+                TextEditor(text: $text)
+                    .frame(minHeight: 180)
+                    .accessibilityLabel(title)
+            }
+            Section {
+                Button("Save note") {
+                    do {
+                        try onSave(text)
+                        dismiss()
+                    } catch {
+                        saveError = "The note could not be saved. Please try again."
                     }
                 }
+                .buttonStyle(.borderedProminent)
             }
-            .font(.footnote)
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(.thinMaterial, in: Capsule())
         }
+        .navigationTitle(title)
+        .alert("Note not saved", isPresented: Binding(
+            get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+                Button("OK", role: .cancel) { saveError = nil }
+            } message: {
+                Text(saveError ?? "Please try again.")
+            }
     }
 }

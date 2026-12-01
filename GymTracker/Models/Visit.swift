@@ -20,6 +20,8 @@ final class Visit {
     /// "geofence" | "manual" | "siri" — how the visit was opened.
     var checkInSource: String
     var checkOutSource: String?
+    /// Optional private note about this gym visit. Nil keeps older visits readable.
+    var note: String?
 
     init(id: UUID = UUID(), gymId: UUID, checkInTime: Date = .now,
          streakDay: Int = 0, checkInSource: String = "manual") {
@@ -28,6 +30,7 @@ final class Visit {
         self.checkInTime = checkInTime
         self.streakDay = streakDay
         self.checkInSource = checkInSource
+        self.note = nil
     }
 
     /// nil while the visit is open.

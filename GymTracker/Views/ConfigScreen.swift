@@ -109,6 +109,17 @@ struct ConfigScreen: View {
                     }
                 }
                 .frame(minHeight: 280)
+                .overlay(alignment: .bottom) {
+                    if app.gym != nil {
+                        NavigationLink {
+                            MachineDiscoveryScreen()
+                        } label: {
+                            Label("Find gym machines", systemImage: "dot.radiowaves.left.and.right")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .padding(.bottom, 12)
+                    }
+                }
 
                 Form {
                     Section("Gym") {
@@ -126,6 +137,25 @@ struct ConfigScreen: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    Section("Positions") {
+                        if app.gym != nil {
+                            NavigationLink {
+                                PositionsScreen()
+                            } label: {
+                                Label("Positions & tracking", systemImage: "figure.walk.motion")
+                            }
+                        } else {
+                            Text("Save your gym before adding positions.")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Section("Workouts") {
+                        NavigationLink {
+                            WorkoutDraftsScreen()
+                        } label: {
+                            Label("Workout drafts", systemImage: "text.alignleft")
+                        }
+                    }
                     Section("Membership") {
                         if app.gym != nil {
                             NavigationLink {
@@ -139,8 +169,12 @@ struct ConfigScreen: View {
                         }
                     }
                     Section("Check-in") {
-                        Toggle("Auto check in after 10 minutes", isOn: $app.autoCheckInEnabled)
-                        Text("When you open the app at your gym, check-in starts automatically after 10 minutes inside the gym area. The visit starts from when the countdown began. You can still check in manually.")
+                        Toggle("Automatic check-in", isOn: $app.autoCheckInEnabled)
+                        Stepper("Check-in wait: \(app.autoCheckInDelayMinutes) min",
+                                value: $app.autoCheckInDelayMinutes, in: 1...30)
+                        Stepper("Check-out wait: \(app.autoCheckOutDelayMinutes) min",
+                                value: $app.autoCheckOutDelayMinutes, in: 1...30)
+                        Text("With Always location access, automatic check-in waits inside the gym area for the selected time. Automatic check-out waits outside for the selected time and requires driving evidence. You can always check in or out manually. iOS may deliver background updates later.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
