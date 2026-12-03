@@ -12,6 +12,11 @@
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
+import OSLog
+
+private enum SupportExportLog {
+    static let logger = Logger(subsystem: "GymTracker", category: "SupportExport")
+}
 
 @MainActor
 struct StatsScreen: View {
@@ -101,6 +106,22 @@ struct StatsScreen: View {
                         }
                     }
                 }
+
+                Section("Learn Mode") {
+                    NavigationLink {
+                        LearnModeHistoryScreen()
+                    } label: {
+                        Label("Review Learn Mode reports", systemImage: "waveform.path")
+                    }
+                }
+
+                Section("Support") {
+                    NavigationLink {
+                        SupportDiagnosticsScreen()
+                    } label: {
+                        Label("Share diagnostic report", systemImage: "square.and.arrow.up")
+                    }
+                }
             }
             .navigationTitle("Stats")
         }
@@ -108,6 +129,116 @@ struct StatsScreen: View {
 
     private func gymName(_ id: UUID) -> String {
         gyms.first { $0.id == id }?.name ?? "Gym"
+    }
+}
+
+@MainActor
+private struct SupportDiagnosticsScreen: View {
+    @Environment(\.modelContext) private var context
+    @State private var range: ReportRange = .lastSevenDays
+    @State private var preparedFile: SupportJSONFile?
+    @State private var reportSummary: String?
+    @State private var errorMessage: String?
+
+    private enum ReportRange: String, CaseIterable, Identifiable {
+        case lastSevenDays = "Last 7 days"
+        case allSaved = "All saved history"
+
+        var id: Self { self }
+        var start: Date? {
+            self == .lastSevenDays ? Date().addingTimeInterval(-7 * 86_400) : nil
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section("Report contents") {
+                Text("Includes saved app events, visit times, activity types, FTMS event stages, and Learn Mode summaries.")
+                Text("Excludes membership cards, notes, exact locations, machine identifiers, and raw Bluetooth bytes. The report stays on this phone until you choose where to share it.")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Create report") {
+                Picker("Time range", selection: $range) {
+                    ForEach(ReportRange.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+                Button {
+                    prepareReport()
+                } label: {
+                    Label("Prepare JSON report", systemImage: "doc.text")
+                }
+                if let errorMessage {
+                    Text(errorMessage).foregroundStyle(.red)
+                }
+                if let preparedFile {
+                    if let reportSummary {
+                        Text(reportSummary)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    ShareLink(item: preparedFile,
+                              preview: SharePreview("gymtracker_diagnostics.json")) {
+                        Label("Share report via Mail, Messages, or another app",
+                              systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
+        }
+        .navigationTitle("Diagnostic report")
+        .onAppear {
+            SupportExportLog.logger.info("support_export_ready")
+        }
+        .onChange(of: range) { _, _ in
+            preparedFile = nil
+            reportSummary = nil
+            errorMessage = nil
+        }
+    }
+
+    private func prepareReport() {
+        SupportExportLog.logger.info("support_export_requested range=\(range.rawValue, privacy: .public)")
+        preparedFile = nil
+        reportSummary = nil
+        errorMessage = nil
+        do {
+            let analytics = try context.fetch(FetchDescriptor<AnalyticsEvent>())
+            let visits = try context.fetch(FetchDescriptor<Visit>())
+            let activities = try context.fetch(FetchDescriptor<ZoneEvent>())
+            let ftms = try FTMSCaptureStore(url: FTMSCaptureStore.defaultURL).loadAll()
+            let learn = try LearnSessionStore(url: LearnSessionStore.defaultURL).load()
+            SupportExportLog.logger.info("support_export_inputs_loaded analytics=\(analytics.count) visits=\(visits.count) activities=\(activities.count) ftms=\(ftms.count) learn=\(learn.count)")
+
+            let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+            let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+            let report = SupportDiagnosticReport.build(
+                analytics: analytics.map {
+                    AnalyticsRecord(timestamp: $0.timestamp, eventName: $0.eventName,
+                                    payload: $0.payloadDictionary)
+                },
+                visits: visits.map(\.snapshot), activities: activities.map(\.snapshot),
+                ftms: ftms, learnSessions: learn, from: range.start,
+                generatedAt: .now, appVersion: "\(version) (\(build))")
+            let data = try report.encodedJSON()
+            preparedFile = SupportJSONFile(data: data)
+            reportSummary = "Ready: \(report.analytics.count) app events, \(report.visits.count) visits, \(report.activities.count) activities, \(report.ftms.count) FTMS events, and \(report.learnMode.count) Learn Mode sessions."
+            SupportExportLog.logger.info("support_export_prepared bytes=\(data.count)")
+        } catch {
+            errorMessage = "Could not prepare the report (error \((error as NSError).code)). Saved data was not changed."
+            SupportExportLog.logger.error("support_export_failed code=\((error as NSError).code)")
+        }
+    }
+}
+
+private struct SupportJSONFile: Transferable {
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .json) { file in
+            file.data
+        }
+        .suggestedFileName("gymtracker_diagnostics.json")
     }
 }
 

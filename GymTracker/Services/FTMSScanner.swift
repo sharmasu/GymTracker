@@ -40,6 +40,8 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
     private(set) var verifyingID: UUID?
     private(set) var capturingID: UUID?
     private(set) var captureCount = 0
+    private(set) var captureSaveErrorCode: Int?
+    private(set) var captureSaveErrorDomain: String?
     private(set) var recentCapture: [FTMSCaptureRecord] = []
     private(set) var liveFeed = FTMSLiveFeed()
 
@@ -101,6 +103,10 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
             status = "Bluetooth is unavailable."
             return
         }
+        for other in peripherals.values where other.identifier != id && other.state == .connected {
+            central.cancelPeripheralConnection(other)
+            FTMSLog.logger.info("previous_machine_connection_released")
+        }
         verifyingID = id
         pendingServices = []
         pendingReads = []
@@ -111,10 +117,24 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
             machines[index].verificationFailed = false
             machines[index].inspection = nil
         }
-        status = "Connecting to verify the selected machine…"
+        let isConnected = peripheral.state == .connected
+        status = isConnected ? "Using the existing Bluetooth connection to inspect the machine…"
+                             : "Connecting to verify the selected machine…"
         peripheral.delegate = self
-        central.connect(peripheral, options: nil)
-        FTMSLog.logger.info("verification_started")
+        if captureRequested {
+            guard recordCapture(id: id, event: isConnected ? "connection_reused" : "connect_requested",
+                                detail: "Bluetooth state: \(central.state.rawValue); peripheral state: \(peripheral.state.rawValue)") else {
+                verifyingID = nil
+                return
+            }
+        }
+        if isConnected {
+            beginServiceDiscovery(peripheral)
+            FTMSLog.logger.info("verification_reused_connection")
+        } else {
+            central.connect(peripheral, options: nil)
+            FTMSLog.logger.info("verification_started")
+        }
         verificationTimeout = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 25_000_000_000) }
             catch { return }
@@ -124,20 +144,47 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
         }
     }
 
-    func capture(_ id: UUID) {
-        guard verifyingID == nil, capturingID == nil else {
-            FTMSLog.logger.info("capture_request_ignored busy=true")
-            return
+    @discardableResult
+    func capture(_ id: UUID) -> String {
+        let plan = FTMSCapturePlan.decide(machineID: id, verifyingID: verifyingID,
+                                          capturingID: capturingID,
+                                          isConnected: peripherals[id]?.state == .connected)
+        switch plan {
+        case .alreadyCapturing:
+            status = "Already capturing this machine. Live values are shown below."
+            FTMSLog.logger.info("capture_already_active")
+            return "capture_already_active"
+        case .busyOtherMachine:
+            status = "Another machine is being inspected or captured. Finish it before switching."
+            FTMSLog.logger.info("capture_rejected_other_machine_busy")
+            return "capture_rejected_other_machine_busy"
+        case .connect, .reuseConnection, .joinInspection:
+            break
         }
         liveFeed.begin(machineID: id)
+        captureSaveErrorCode = nil
+        captureSaveErrorDomain = nil
+        status = "Capture button tapped. Saving the request…"
+        guard recordCapture(id: id, event: "capture_button_tapped",
+                            detail: "The app received the Capture live FTMS data action.") else { return "capture_save_failed" }
         guard recordCapture(id: id, event: "capture_requested",
-                            detail: "A fresh Bluetooth connection and FTMS inspection are required before capture.") else { return }
+                            detail: "Connection plan: \(String(describing: plan)).") else { return "capture_save_failed" }
         captureRequested = true
+        if plan == .joinInspection {
+            status = "Using the inspection already in progress. Capture will start when it finishes."
+            guard recordCapture(id: id, event: "capture_joined_inspection") else {
+                return "capture_save_failed"
+            }
+            FTMSLog.logger.info("capture_joined_inspection")
+            return "capture_joined_inspection"
+        }
         verify(id)
         if verifyingID == nil {
             captureRequested = false
-            recordCapture(id: id, event: "capture_failed", detail: "Could not start verification. Check Bluetooth and rescan the machine.")
+            recordCapture(id: id, event: "capture_failed",
+                          detail: "Could not start verification. Check Bluetooth and rescan the machine.")
         }
+        return liveFeed.records.last?.event ?? "capture_request_pending"
     }
 
     func stopCapture() {
@@ -146,9 +193,13 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
                                     detail: "Live value callbacks this session: \(sessionValueCount)")
         capturingID = nil
         captureRequested = false
+        if let peripheral = peripherals[id] {
+            for characteristic in captureCharacteristics where characteristic.isNotifying {
+                peripheral.setNotifyValue(false, for: characteristic)
+            }
+        }
         captureCharacteristics = []
-        if let peripheral = peripherals[id] { central?.cancelPeripheralConnection(peripheral) }
-        if didSave { status = "Capture stopped. Saved records remain on this iPhone." }
+        if didSave { status = "Capture stopped. Bluetooth remains connected while this screen is open." }
         FTMSLog.logger.info("capture_stopped count=\(self.captureCount)")
     }
 
@@ -171,6 +222,10 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
         if central.state == .poweredOn, wantsScan, !central.isScanning {
             start()
         } else if central.state != .poweredOn {
+            if let id = verifyingID ?? capturingID, captureRequested || capturingID != nil {
+                recordCapture(id: id, event: "bluetooth_unavailable",
+                              detail: "Bluetooth state: \(central.state.rawValue)")
+            }
             if let verifyingID, let peripheral = peripherals[verifyingID] {
                 failVerification(peripheral, reason: "bluetooth_became_unavailable")
             }
@@ -199,6 +254,15 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard verifyingID == peripheral.identifier else { return }
+        beginServiceDiscovery(peripheral, newlyConnected: true)
+    }
+
+    private func beginServiceDiscovery(_ peripheral: CBPeripheral, newlyConnected: Bool = false) {
+        if captureRequested {
+            if newlyConnected, !recordCapture(id: peripheral.identifier, event: "connected") { return }
+            guard recordCapture(id: peripheral.identifier, event: "service_discovery_requested",
+                                detail: "Requested FTMS (1826) and Device Information (180A).") else { return }
+        }
         status = "Connected. Reading FTMS capabilities…"
         peripheral.discoverServices([serviceUUID, deviceInformationUUID])
         FTMSLog.logger.info("machine_connected")
@@ -226,6 +290,10 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard verifyingID == peripheral.identifier else { return }
+        if captureRequested {
+            guard recordCapture(id: peripheral.identifier, event: "service_discovery_completed",
+                                detail: "count=\(peripheral.services?.count ?? 0); error=\(error?.localizedDescription ?? "none")") else { return }
+        }
         guard error == nil,
               let services = peripheral.services,
               services.contains(where: { $0.uuid == serviceUUID }) else {
@@ -235,6 +303,10 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
         }
         pendingServices = Set(services.map { $0.uuid.uuidString })
         for service in services {
+            if captureRequested {
+                guard recordCapture(id: peripheral.identifier, event: "characteristic_discovery_requested",
+                                    characteristic: service.uuid.uuidString) else { return }
+            }
             if service.uuid == serviceUUID {
                 peripheral.discoverCharacteristics(nil, for: service)
             } else if service.uuid == deviceInformationUUID {
@@ -249,6 +321,11 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService,
                     error: Error?) {
         guard verifyingID == peripheral.identifier else { return }
+        if captureRequested {
+            guard recordCapture(id: peripheral.identifier, event: "characteristic_discovery_completed",
+                                characteristic: service.uuid.uuidString,
+                                detail: "count=\(service.characteristics?.count ?? 0); error=\(error?.localizedDescription ?? "none")") else { return }
+        }
         if service.uuid == serviceUUID, (error != nil || service.characteristics == nil) {
             failVerification(peripheral, reason: "ftms_characteristic_discovery_failed", error: error)
             central?.cancelPeripheralConnection(peripheral)
@@ -280,6 +357,10 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
         for characteristic in characteristics where ["2ACC", "2A29", "2A24"].contains(characteristic.uuid.uuidString) {
             guard characteristic.properties.contains(.read) else { continue }
             pendingReads.insert(characteristic.uuid.uuidString)
+            if captureRequested {
+                guard recordCapture(id: peripheral.identifier, event: "inspection_read_requested",
+                                    characteristic: characteristic.uuid.uuidString) else { return }
+            }
             peripheral.readValue(for: characteristic)
         }
         pendingServices.remove(service.uuid.uuidString)
@@ -308,6 +389,12 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
         }
         guard verifyingID == peripheral.identifier else { return }
         let uuid = characteristic.uuid.uuidString
+        if captureRequested {
+            guard recordCapture(id: peripheral.identifier, event: "inspection_value",
+                                characteristic: uuid,
+                                detail: error?.localizedDescription ?? (characteristic.value == nil ? "No value returned." : nil),
+                                value: error == nil ? characteristic.value : nil) else { return }
+        }
         guard pendingReads.remove(uuid) != nil else { return }
         if error == nil, let value = characteristic.value {
             switch uuid {
@@ -346,12 +433,16 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
             FTMSLog.logger.info("machine_inspected type=\(self.machines[index].kind.rawValue, privacy: .public) feature_read=\(self.inspection.features != nil) manufacturer_read=\(self.inspection.manufacturer != nil) model_read=\(self.inspection.model != nil)")
         }
         let shouldCapture = captureRequested
+        if shouldCapture {
+            guard recordCapture(id: peripheral.identifier, event: "inspection_completed",
+                                detail: "FTMS type: \(machines.first(where: { $0.id == peripheral.identifier })?.kind.rawValue ?? "unknown"); characteristics: \(captureCharacteristics.count)") else { return }
+        }
         finishVerification()
         if shouldCapture {
             beginCapture(peripheral)
         } else {
-            status = "Inspection complete. Review the reported details below."
-            central?.cancelPeripheralConnection(peripheral)
+            status = "Inspection complete. This machine remains connected while the screen is open; you can start capture now."
+            FTMSLog.logger.info("inspection_connection_retained")
         }
     }
 
@@ -363,6 +454,7 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
         capturingID = id
         captureRequested = false
         sessionValueCount = 0
+        captureCharacteristics = (peripheral.services ?? []).flatMap { $0.characteristics ?? [] }
         guard loadCapture(for: id) else {
             capturingID = nil
             central?.cancelPeripheralConnection(peripheral)
@@ -410,20 +502,26 @@ final class FTMSScanner: NSObject, @preconcurrency CBCentralManagerDelegate,
                                detail: String? = nil, value: Data? = nil) -> Bool {
         let record = FTMSCaptureRecord(machineID: id, event: event, characteristic: characteristic,
                                        detail: detail, valueHex: value?.map { String(format: "%02X", $0) }.joined())
+        liveFeed.append(record)
         do {
             try captureStore.append(record)
             captureCount += 1
             recentCapture.append(record)
             if recentCapture.count > 30 { recentCapture.removeFirst() }
-            liveFeed.append(record)
             FTMSLog.logger.info("capture_record_saved event=\(event, privacy: .public) field=\(characteristic ?? "none", privacy: .public) byte_count=\(value?.count ?? 0)")
             return true
         } catch {
+            let nsError = error as NSError
+            captureSaveErrorCode = nsError.code
+            captureSaveErrorDomain = nsError.domain
+            liveFeed.append(FTMSCaptureRecord(machineID: id, event: "capture_save_failed",
+                                              detail: "Could not save \(event): \(nsError.domain) code \(nsError.code)."))
             capturingID = nil
             captureRequested = false
+            if verifyingID == id { finishVerification() }
             if let peripheral = peripherals[id] { central?.cancelPeripheralConnection(peripheral) }
-            status = "FTMS capture stopped because its local log could not be saved."
-            FTMSLog.logger.error("capture_save_failed event=\(event, privacy: .public)")
+            status = "FTMS capture stopped: the local log could not be saved (error \(nsError.code))."
+            FTMSLog.logger.error("capture_save_failed event=\(event, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code)")
             return false
         }
     }

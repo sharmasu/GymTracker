@@ -87,6 +87,146 @@ enum FTMSCaptureDiagnostics {
     static func recordTap(machineID: UUID, in analytics: AnalyticsService) {
         analytics.log("ftms_capture_tapped", ["machine_id": machineID.uuidString])
     }
+
+    static func recordImmediateResult(machineID: UUID, event: String,
+                                      errorDomain: String?, errorCode: Int?,
+                                      in analytics: AnalyticsService) {
+        var payload = ["machine_id": machineID.uuidString, "event": event]
+        if let errorDomain { payload["error_domain"] = errorDomain }
+        if let errorCode { payload["error_code"] = String(errorCode) }
+        analytics.log("ftms_capture_immediate_result", payload)
+    }
+}
+
+/// A user-initiated support export. Stable aliases preserve correlation without
+/// sharing local UUIDs, gym coordinates, notes, membership data, or BLE bytes.
+struct SupportDiagnosticReport: Codable {
+    struct Event: Codable {
+        let time: Date
+        let name: String
+        let details: [String: String]
+    }
+
+    struct VisitEntry: Codable {
+        let visit: String
+        let checkIn: Date
+        let checkOut: Date?
+        let durationSeconds: TimeInterval?
+    }
+
+    struct ActivityEntry: Codable {
+        let visit: String?
+        let type: String
+        let startedAt: Date
+        let endedAt: Date?
+        let confidence: Double
+        let source: String
+    }
+
+    struct MachineEntry: Codable {
+        let machine: String
+        let time: Date
+        let event: String
+        let characteristic: String?
+        let byteCount: Int?
+    }
+
+    struct LearnEntry: Codable {
+        let visit: String?
+        let startedAt: Date
+        let endedAt: Date?
+        let sampleCount: Int
+        let maximumSteps: Int?
+        let interpretation: String
+    }
+
+    let schemaVersion: Int
+    let generatedAt: Date
+    let appVersion: String
+    let rangeStart: Date?
+    let analytics: [Event]
+    let visits: [VisitEntry]
+    let activities: [ActivityEntry]
+    let ftms: [MachineEntry]
+    let learnMode: [LearnEntry]
+
+    private static let safePayloadKeys: Set<String> = [
+        "action", "authorization", "auto_enabled", "confidence", "count", "deadline",
+        "driving", "error_code", "error_domain", "event", "inside", "outside", "radius",
+        "reason", "result", "source", "stage", "status", "streak"
+    ]
+
+    static func build(analytics: [AnalyticsRecord], visits: [VisitSnapshot],
+                      activities: [ZoneEventSnapshot], ftms: [FTMSCaptureRecord],
+                      learnSessions: [LearnSession], from start: Date?,
+                      generatedAt: Date, appVersion: String) -> Self {
+        let selectedAnalytics = analytics.filter { record in
+            start.map { record.timestamp >= $0 } ?? true
+        }
+        let selectedVisits = visits.filter { visit in
+            start.map { (visit.checkOutTime ?? generatedAt) >= $0 } ?? true
+        }.sorted { $0.checkInTime < $1.checkInTime }
+        let selectedActivities = activities.filter { activity in
+            start.map { (activity.endTime ?? generatedAt) >= $0 } ?? true
+        }.sorted { $0.startTime < $1.startTime }
+        let selectedFTMS = ftms.filter { record in
+            start.map { $0 <= record.time } ?? true
+        }.sorted { $0.time < $1.time }
+        let selectedLearn = learnSessions.filter { session in
+            start.map { (session.endedAt ?? generatedAt) >= $0 } ?? true
+        }.sorted { $0.startedAt < $1.startedAt }
+
+        let visitAliases = Dictionary(uniqueKeysWithValues: selectedVisits.enumerated().map {
+            ($0.element.id, "visit-\($0.offset + 1)")
+        })
+        let machineIDs = Set(selectedFTMS.map(\.machineID)).union(
+            selectedAnalytics.compactMap { $0.payload["machine_id"].flatMap(UUID.init(uuidString:)) }
+        ).sorted { $0.uuidString < $1.uuidString }
+        let machineAliases = Dictionary(uniqueKeysWithValues: machineIDs.enumerated().map {
+            ($0.element, "machine-\($0.offset + 1)")
+        })
+
+        let events = selectedAnalytics.sorted { $0.timestamp < $1.timestamp }.map { record in
+            var details = record.payload.filter { safePayloadKeys.contains($0.key) }
+            if let id = record.payload["machine_id"].flatMap(UUID.init(uuidString:)) {
+                details["machine"] = machineAliases[id]
+            }
+            if let id = record.payload["visit_id"].flatMap(UUID.init(uuidString:)) {
+                details["visit"] = visitAliases[id]
+            }
+            return Event(time: record.timestamp, name: record.eventName, details: details)
+        }
+        let visitEntries = selectedVisits.map { visit in
+            VisitEntry(visit: visitAliases[visit.id] ?? "visit", checkIn: visit.checkInTime,
+                       checkOut: visit.checkOutTime, durationSeconds: visit.duration)
+        }
+        let activityEntries = selectedActivities.map { activity in
+            ActivityEntry(visit: visitAliases[activity.visitId], type: activity.activityTypeRaw,
+                          startedAt: activity.startTime, endedAt: activity.endTime,
+                          confidence: activity.confidence, source: activity.sourceRaw)
+        }
+        let machineEntries = selectedFTMS.map { record in
+            MachineEntry(machine: machineAliases[record.machineID] ?? "machine", time: record.time,
+                         event: record.event, characteristic: record.characteristic,
+                         byteCount: record.valueHex.map { $0.count / 2 })
+        }
+        let learnEntries = selectedLearn.map { session in
+            LearnEntry(visit: visitAliases[session.visitID], startedAt: session.startedAt,
+                       endedAt: session.endedAt, sampleCount: session.samples.count,
+                       maximumSteps: session.samples.compactMap(\.steps).max(),
+                       interpretation: LearningAnalyzer.interpret(session).rawValue)
+        }
+        return Self(schemaVersion: 1, generatedAt: generatedAt, appVersion: appVersion,
+                    rangeStart: start, analytics: events, visits: visitEntries,
+                    activities: activityEntries, ftms: machineEntries, learnMode: learnEntries)
+    }
+
+    func encodedJSON() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(self)
+    }
 }
 
 /// Pure, thread-safe append-only buffer. Used on Linux tests and as a

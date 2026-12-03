@@ -73,9 +73,9 @@ private struct GymBoundaryIndicator: View {
                 Label("Outside saved gym boundary", systemImage: "location.slash.circle")
                     .foregroundStyle(.orange)
             case .unknown:
-                Label(app.authState == .authorizedAlways
+                Label(app.authState == .authorizedAlways || app.authState == .whileUsing
                       ? "Gym boundary: waiting for location"
-                      : "Gym boundary: Always Location needed for automatic check-in",
+                      : "Gym boundary: location permission needed for automatic check-in",
                       systemImage: "location.circle")
                     .foregroundStyle(.secondary)
             }
@@ -195,15 +195,15 @@ private struct CheckedOutPanel: View {
                         Label("Automatic check-in is off. Enable it in Gym setup or check in now.", systemImage: "location.slash")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                    } else if app.authState != .authorizedAlways {
-                        Label("Allow Always Location in Settings to use automatic check-in.", systemImage: "location.slash")
+                    } else if app.authState != .authorizedAlways && app.authState != .whileUsing {
+                        Label("Allow location access in Settings to use automatic check-in.", systemImage: "location.slash")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
                         Label("Waiting to detect you inside the gym area", systemImage: "location")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                        Text("A \(app.autoCheckInDelayMinutes)-minute countdown starts after your iPhone confirms you are inside. If you are already at the gym, check its saved map pin and boundary in Gym setup.")
+                        Text("A \(app.autoCheckInDelayMinutes)-minute countdown starts after your iPhone confirms you are inside. With While Using permission, keep the app open for arrival detection. If you are already at the gym, check its saved map pin and boundary in Gym setup.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

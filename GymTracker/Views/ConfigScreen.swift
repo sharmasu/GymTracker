@@ -109,17 +109,6 @@ struct ConfigScreen: View {
                     }
                 }
                 .frame(minHeight: 280)
-                .overlay(alignment: .bottom) {
-                    if app.gym != nil {
-                        NavigationLink {
-                            MachineDiscoveryScreen()
-                        } label: {
-                            Label("Find gym machines", systemImage: "dot.radiowaves.left.and.right")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .padding(.bottom, 12)
-                    }
-                }
 
                 Form {
                     Section("Gym") {
@@ -174,7 +163,7 @@ struct ConfigScreen: View {
                                 value: $app.autoCheckInDelayMinutes, in: 1...30)
                         Stepper("Check-out wait: \(app.autoCheckOutDelayMinutes) min",
                                 value: $app.autoCheckOutDelayMinutes, in: 1...30)
-                        Text("With Always location access, automatic check-in waits inside the gym area for the selected time. Automatic check-out waits outside for the selected time and requires driving evidence. You can always check in or out manually. iOS may deliver background updates later.")
+                        Text("With While Using location access, automatic check-in can start while the app is open. Always access also supports background arrival detection and automatic check-out. Automatic check-out waits outside for the selected time and requires driving evidence. You can always check in or out manually. iOS may deliver background updates later.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }

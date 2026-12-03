@@ -1,0 +1,54 @@
+digraph GymTrackerControlFlow {
+    graph [
+        label="GymTracker application control flow",
+        labelloc=t,
+        fontsize=24,
+        fontname="Helvetica",
+        bgcolor="white",
+        pad=0.3,
+        nodesep=0.35,
+        ranksep=0.55
+    ];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=13,
+          color="#B8C6D5", fillcolor="#F4F8FC", margin="0.17,0.12"];
+    edge [color="#60758A", arrowsize=0.7, fontname="Helvetica", fontsize=11];
+
+    launch [label="Launch app"];
+    database_open [label="Open local database\nand create AppState"];
+    gate [label="Location access and\ngym configured?", shape=diamond, fillcolor="#FFF3D6"];
+    setup [label="Permission / gym setup", fillcolor="#FFF3D6"];
+    tabs [label="Main tabs", fillcolor="#DCEBFA"];
+
+    checkin [label="Check in\nCurrent visit and activity"];
+    stats [label="Stats\nHistory and reports"];
+    gym [label="Gym\nSettings and positions"];
+    scans [label="Scans\nMachine layout and history"];
+
+    location [label="Location event", fillcolor="#E6F6E8"];
+    state [label="AppState\nEligibility, countdowns, visits", fillcolor="#E6F6E8"];
+    bluetooth [label="FTMS Bluetooth scanner", fillcolor="#E9E6FA"];
+    live [label="Live FTMS screen", fillcolor="#E9E6FA"];
+    captures [label="Saved FTMS captures", fillcolor="#E9E6FA"];
+    store [label="Local storage\nSwiftData + capture files", shape=cylinder, fillcolor="#E7F1F8"];
+
+    launch -> database_open -> gate;
+    gate -> setup [label="No"];
+    setup -> gate;
+    gate -> tabs [label="Yes"];
+    tabs -> checkin;
+    tabs -> stats;
+    tabs -> gym;
+    tabs -> scans;
+
+    location -> state;
+    checkin -> state;
+    gym -> state;
+    state -> store [label="Save visits / activity"];
+    store -> stats [label="Read history"];
+
+    scans -> bluetooth;
+    bluetooth -> live [label="Capture values"];
+    bluetooth -> captures [label="Save events"];
+    captures -> store;
+    store -> scans [label="Read interactions"];
+}

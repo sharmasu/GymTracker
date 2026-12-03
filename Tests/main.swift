@@ -252,13 +252,35 @@ group("Delayed auto check-out")
 
 test("automatic boundary state machine never starts exit without an open visit") {
     try expectEqual(AutomaticVisitAction.decide(inside: false, hasOpenVisit: false,
-                                                autoCheckInEnabled: true, hasAlwaysPermission: true), .cancelEntry)
+                                                autoCheckInEnabled: true, authorization: .authorizedAlways,
+                                                appIsActive: true), .cancelEntry)
     try expectEqual(AutomaticVisitAction.decide(inside: false, hasOpenVisit: true,
-                                                autoCheckInEnabled: true, hasAlwaysPermission: true), .waitOutside)
+                                                autoCheckInEnabled: true, authorization: .authorizedAlways,
+                                                appIsActive: true), .waitOutside)
     try expectEqual(AutomaticVisitAction.decide(inside: true, hasOpenVisit: true,
-                                                autoCheckInEnabled: true, hasAlwaysPermission: true), .cancelExit)
+                                                autoCheckInEnabled: true, authorization: .authorizedAlways,
+                                                appIsActive: true), .cancelExit)
     try expectEqual(AutomaticVisitAction.decide(inside: true, hasOpenVisit: false,
-                                                autoCheckInEnabled: true, hasAlwaysPermission: true), .waitInside)
+                                                autoCheckInEnabled: true, authorization: .authorizedAlways,
+                                                appIsActive: true), .waitInside)
+}
+
+test("while using location starts automatic check-in only while app is active") {
+    try expectEqual(AutomaticVisitAction.decide(inside: true, hasOpenVisit: false,
+                                                autoCheckInEnabled: true, authorization: .whileUsing,
+                                                appIsActive: true), .waitInside)
+    try expectEqual(AutomaticVisitAction.decide(inside: true, hasOpenVisit: false,
+                                                autoCheckInEnabled: true, authorization: .whileUsing,
+                                                appIsActive: false), .cancelEntry)
+    try expectEqual(AutomaticVisitAction.decide(inside: true, hasOpenVisit: false,
+                                                autoCheckInEnabled: true, authorization: .denied,
+                                                appIsActive: true), .cancelEntry)
+    try expectEqual(AutomaticVisitAction.decide(inside: true, hasOpenVisit: false,
+                                                autoCheckInEnabled: false, authorization: .whileUsing,
+                                                appIsActive: true), .cancelEntry)
+    try expectEqual(AutomaticVisitAction.decide(inside: true, hasOpenVisit: false,
+                                                autoCheckInEnabled: true, authorization: .authorizedAlways,
+                                                appIsActive: false), .waitInside)
 }
 
 test("configurable check-in and check-out delays set the deadlines") {
@@ -1070,6 +1092,192 @@ test("map path is empty when all indoor fixes are imprecise") {
 }
 
 group("Machine identification")
+
+test("capture plan reuses a connected machine and joins its inspection") {
+    let machine = UUID()
+    let other = UUID()
+    try expectEqual(FTMSCapturePlan.decide(machineID: machine, verifyingID: nil,
+                                           capturingID: nil, isConnected: true), .reuseConnection)
+    try expectEqual(FTMSCapturePlan.decide(machineID: machine, verifyingID: machine,
+                                           capturingID: nil, isConnected: true), .joinInspection)
+    try expectEqual(FTMSCapturePlan.decide(machineID: machine, verifyingID: nil,
+                                           capturingID: machine, isConnected: true), .alreadyCapturing)
+    try expectEqual(FTMSCapturePlan.decide(machineID: machine, verifyingID: other,
+                                           capturingID: nil, isConnected: false), .busyOtherMachine)
+}
+
+test("treadmill data summary decodes speed and distance from saved values") {
+    let machine = UUID()
+    let first = FTMSCaptureRecord(machineID: machine, event: "value", characteristic: "2ACD",
+                                  valueHex: "FE0700007F022E09000000FF7FAE00000000007500FFFFFF00212B05")
+    let latest = FTMSCaptureRecord(machineID: machine, event: "value", characteristic: "2ACD",
+                                   valueHex: "FE07820177024E09000000FF7FAE00000000007700FFFFFF001C4F05")
+    let summary = FTMSTreadmillSummary(records: [first, latest])
+    try expectEqual(summary.count, 2)
+    try expectEqual(summary.latestSpeedKPH, 3.86)
+    try expectEqual(summary.latestDistanceMeters, 2382)
+}
+
+test("Woodway treadmill data shows available readings without a false heart rate") {
+    let reading = FTMSTreadmillReading(hex: "FE07820177024E09000000FF7FAE00000000007700FFFFFF001C4F05")
+    try expectEqual(reading?.speedKPH, 3.86)
+    try expectEqual(reading?.averageSpeedKPH, 6.31)
+    try expectEqual(reading?.distanceMeters, 2382)
+    try expectEqual(reading?.inclinePercent, 0.0)
+    try expectEqual(reading?.positiveElevationMeters, 17.4)
+    try expectEqual(reading?.negativeElevationMeters, 0.0)
+    try expectEqual(reading?.heartRateBPM, nil)
+    try expectEqual(reading?.elapsedSeconds, 1359)
+    try expectEqual(reading?.elapsedIsInferred, true)
+    try expectEqual(reading?.isStandardLength, false)
+}
+
+test("complete treadmill data can show a heart rate") {
+    let reading = FTMSTreadmillReading(hex: "FE07820177024E09000000FF7FAE00000000007700FFFFFF001C802A4F05")
+    try expectEqual(reading?.heartRateBPM, 128)
+    try expectEqual(reading?.elapsedSeconds, 1359)
+    try expectEqual(reading?.elapsedIsInferred, false)
+    try expectEqual(reading?.isStandardLength, true)
+}
+
+test("FTMS display units convert treadmill speed, distance, and elevation") {
+    try expectEqual(FTMSDisplayUnits.metric.speed(fromKPH: 3.86), 3.86)
+    try expectEqual(FTMSDisplayUnits.metric.distance(fromMeters: 2382), 2.382)
+    try expectEqual(FTMSDisplayUnits.metric.elevation(fromMeters: 17.4), 17.4)
+    try expectEqual(abs(FTMSDisplayUnits.imperial.speed(fromKPH: 3.86)
+                        - 3.86 / 1.609344) < 0.000001, true)
+    try expectEqual(abs(FTMSDisplayUnits.imperial.distance(fromMeters: 2382)
+                        - 2382 / 1609.344) < 0.000001, true)
+    try expectEqual(abs(FTMSDisplayUnits.imperial.elevation(fromMeters: 17.4)
+                        - 17.4 * 3.280839895) < 0.000001, true)
+    try expectEqual(FTMSDisplayUnits.imperial.speedSymbol, "mph")
+    try expectEqual(FTMSDisplayUnits.imperial.distanceSymbol, "mi")
+    try expectEqual(FTMSDisplayUnits.imperial.elevationSymbol, "ft")
+}
+
+test("machine interaction timeline shows analytics-only attempts") {
+    let machine = UUID()
+    let otherMachine = UUID()
+    let start = d(2026, 12, 2, 9)
+    let analytics = [
+        AnalyticsRecord(timestamp: start, eventName: "ftms_capture_tapped",
+                        payload: ["machine_id": machine.uuidString]),
+        AnalyticsRecord(timestamp: start.addingTimeInterval(1), eventName: "ftms_capture_immediate_result",
+                        payload: ["machine_id": machine.uuidString, "event": "capture_rejected_inspection_busy"]),
+        AnalyticsRecord(timestamp: start, eventName: "ftms_capture_tapped",
+                        payload: ["machine_id": otherMachine.uuidString])
+    ]
+    let timeline = FTMSInteractionLog.entries(machineID: machine, analytics: analytics, captures: [])
+    try expectEqual(timeline.map(\.event), ["ftms_capture_immediate_result", "ftms_capture_tapped"])
+    try expectEqual(timeline.first?.details["event"], "capture_rejected_inspection_busy")
+    try expectEqual(timeline.first?.source, .app)
+}
+
+test("support JSON includes workout evidence without private identifiers or raw data") {
+    let visitID = UUID()
+    let machineID = UUID()
+    let start = d(2026, 12, 2, 9)
+    let visit = VisitSnapshot(id: visitID, gymId: UUID(), checkInTime: start,
+                              checkOutTime: start.addingTimeInterval(3600), streakDay: 2)
+    let activity = ZoneEventSnapshot(id: UUID(), visitId: visitID, zoneId: UUID(),
+                                     activityTypeRaw: "inclineWalk", startTime: start,
+                                     endTime: start.addingTimeInterval(1800), confidence: 0.9,
+                                     sourceRaw: "manual")
+    var learned = LearnSession(visitID: visitID, startedAt: start)
+    learned.samples = [LearnSample(time: start, steps: 50, latitude: 38.123456,
+                                   longitude: -77.123456, horizontalAccuracy: 5,
+                                   locationAgeSeconds: 0)]
+    let report = SupportDiagnosticReport.build(
+        analytics: [AnalyticsRecord(timestamp: start, eventName: "ftms_capture_immediate_result",
+                                    payload: ["machine_id": machineID.uuidString,
+                                              "event": "capture_rejected_inspection_busy",
+                                              "membership_id": "SECRET-CARD-CODE"])],
+        visits: [visit], activities: [activity],
+        ftms: [FTMSCaptureRecord(machineID: machineID, time: start, event: "capture_failed",
+                                 characteristic: "2ACD", detail: "private machine serial",
+                                 valueHex: "DEADBEEF")],
+        learnSessions: [learned], from: nil, generatedAt: start, appVersion: "1.0")
+    let text = String(decoding: try report.encodedJSON(), as: UTF8.self)
+    try expect(text.contains("ftms_capture_immediate_result"))
+    try expect(text.contains("capture_failed"))
+    try expect(text.contains("inclineWalk"))
+    try expect(text.contains("machine-1"))
+    try expect(!text.contains(machineID.uuidString))
+    try expect(!text.contains(visitID.uuidString))
+    try expect(!text.contains("SECRET-CARD-CODE"))
+    try expect(!text.contains("38.123456"))
+    try expect(!text.contains("DEADBEEF"))
+    try expect(!text.contains("private machine serial"))
+}
+
+test("saved FTMS interactions remain grouped and ordered without a nearby signal") {
+    let first = UUID()
+    let second = UUID()
+    let analyticsOnly = UUID()
+    let early = d(2026, 12, 1, 9)
+    let late = d(2026, 12, 1, 10)
+    let records = [
+        FTMSCaptureRecord(machineID: first, time: early, event: "capture_button_tapped"),
+        FTMSCaptureRecord(machineID: first, time: early.addingTimeInterval(2), event: "advertisement",
+                          detail: "name=Woodway; RSSI=-55; iPhoneBluetoothID=local"),
+        FTMSCaptureRecord(machineID: second, time: late, event: "capture_button_tapped")
+    ]
+    let summaries = FTMSCaptureReview.summaries(records, interactionEvents: [
+        FTMSInteractionEvent(machineID: analyticsOnly, time: late.addingTimeInterval(5))
+    ])
+    try expectEqual(summaries.map(\.id), [analyticsOnly, second, first])
+    try expectEqual(summaries.first(where: { $0.id == analyticsOnly })?.recordCount, 0)
+    try expectEqual(summaries.first(where: { $0.id == first })?.displayName, "Woodway")
+    try expectEqual(summaries.first(where: { $0.id == first })?.recordCount, 2)
+}
+
+test("saved capture summary keeps the advertised machine name without a live scan") {
+    let machine = UUID()
+    let record = FTMSCaptureRecord(machineID: machine, event: "advertisement",
+                                   detail: "name=Woodway4392; RSSI=-62; iPhoneBluetoothID=\(machine.uuidString)")
+    let summary = FTMSCaptureReview.summaries([record]).first
+    try expectEqual(summary?.displayName, "Woodway4392")
+}
+
+test("FTMS capture review separates pending, subscribed silent, and live data") {
+    let machine = UUID()
+    let tapped = FTMSCaptureRecord(machineID: machine, event: "capture_button_tapped")
+    let started = FTMSCaptureRecord(machineID: machine, event: "capture_started")
+    let subscribed = FTMSCaptureRecord(machineID: machine, event: "subscribed", characteristic: "2ACD")
+    let value = FTMSCaptureRecord(machineID: machine, event: "value", characteristic: "2ACD", valueHex: "0102")
+    let failed = FTMSCaptureRecord(machineID: machine, event: "capture_failed", detail: "connection_failed")
+    let subscriptionFailed = FTMSCaptureRecord(machineID: machine, event: "subscription_failed", characteristic: "2ACD")
+    try expectEqual(FTMSCaptureReview.outcome([tapped]), .connectionPending)
+    try expectEqual(FTMSCaptureReview.outcome([tapped, failed]), .captureFailed)
+    try expectEqual(FTMSCaptureReview.outcome([tapped, started, subscriptionFailed]), .subscriptionFailed)
+    try expectEqual(FTMSCaptureReview.outcome([tapped, started, subscribed]), .subscribedNoWorkoutData)
+    try expectEqual(FTMSCaptureReview.outcome([tapped, started, subscribed, value]), .workoutDataReceived)
+}
+
+test("machine grid assigns each discovered device to only one block") {
+    let first = UUID()
+    let second = UUID()
+    var layout = MachineGridLayout(rows: 2, columns: 2)
+    try expectEqual(layout.slotNumbers, [1, 2, 3, 4])
+    layout.assign(first, to: 1)
+    layout.assign(first, to: 3)
+    try expectEqual(layout.machineID(at: 1), nil)
+    try expectEqual(layout.machineID(at: 3), first)
+    layout.assign(second, to: 3)
+    try expectEqual(layout.machineID(at: 3), second)
+    try expectEqual(layout.slot(for: first), nil)
+}
+
+test("machine grid survives local save and reload") {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = MachineGridStore(url: directory.appending(path: "grid.json"))
+    let machine = UUID()
+    var layout = MachineGridLayout(rows: 3, columns: 2)
+    layout.assign(machine, to: 5)
+    try store.save(layout)
+    try expectEqual(store.load(), layout)
+}
 
 test("FTMS capture tap is recorded before Bluetooth or capture file work") {
     let machineID = UUID()

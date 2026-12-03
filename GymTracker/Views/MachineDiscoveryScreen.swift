@@ -1,5 +1,7 @@
 import SwiftUI
+import SwiftData
 import OSLog
+import UniformTypeIdentifiers
 
 private enum MachineLinkLog {
     static let logger = Logger(subsystem: "GymTracker", category: "MachineLink")
@@ -16,13 +18,33 @@ struct MachineDiscoveryScreen: View {
     @State private var errorMessage: String?
     @State private var savedMessage: String?
     @State private var isSavingLink = false
-    @State private var savedCaptureIDs: [UUID] = []
+    @State private var savedCaptureSummaries: [FTMSInteractionSummary] = []
     @State private var captureLoadError: String?
+    @State private var selectedCaptureHistory: FTMSHistorySelection?
+    @State private var selectedLiveCapture: FTMSHistorySelection?
 
     private let store = MachineAssociationStore(url: MachineAssociationStore.defaultURL)
 
     var body: some View {
         Form {
+            Section("FTMS capture status") {
+                FTMSUnitPicker()
+                Text(scanner.status)
+                    .font(.footnote)
+                if let machineID = scanner.liveFeed.machineID {
+                    FTMSTreadmillSummaryView(records: scanner.liveFeed.records,
+                                             isLive: scanner.capturingID == machineID)
+                    Button("Open live FTMS screen") {
+                        selectedLiveCapture = FTMSHistorySelection(
+                            id: machineID, name: machineName(for: machineID))
+                    }
+                    Button("Open full machine log") {
+                        selectedCaptureHistory = FTMSHistorySelection(
+                            id: machineID, name: machineName(for: machineID))
+                    }
+                }
+            }
+
             Section("Nearby FTMS machines") {
                 Text("Turn on a machine, then scan. A machine appears only if it advertises the FTMS Bluetooth service. Signal strength does not reveal its location on the map.")
                     .font(.footnote)
@@ -86,17 +108,31 @@ struct MachineDiscoveryScreen: View {
                                 Button("Capture live FTMS data") {
                                     app.recordFTMSCaptureTap(machineID: machine.id)
                                     MachineLinkLog.logger.info("ftms_capture_button_tapped")
-                                    scanner.capture(machine.id)
+                                    let event = scanner.capture(machine.id)
+                                    app.recordFTMSCaptureImmediateResult(
+                                        machineID: machine.id, event: event,
+                                        errorDomain: scanner.captureSaveErrorDomain,
+                                        errorCode: scanner.captureSaveErrorCode)
+                                    MachineLinkLog.logger.info("ftms_capture_immediate_result event=\(event, privacy: .public) code=\(scanner.captureSaveErrorCode ?? 0)")
+                                    loadCaptures()
+                                    selectedLiveCapture = FTMSHistorySelection(id: machine.id, name: machine.name)
                                 }
-                                    .disabled(scanner.verifyingID != nil || scanner.capturingID != nil)
+                                    .disabled(scanner.verifyingID != nil && scanner.verifyingID != machine.id
+                                              || scanner.capturingID != nil)
                             }
                             if scanner.liveFeed.machineID == machine.id {
+                                Button("Open live capture screen") {
+                                    selectedLiveCapture = FTMSHistorySelection(id: machine.id,
+                                                                               name: machine.name)
+                                }
+                                Text(scanner.status)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 FTMSLiveCommunicationView(records: scanner.liveFeed.records)
                             }
-                            NavigationLink("View saved FTMS log") {
-                                FTMSCaptureHistoryScreen(machineID: machine.id, machineName: machine.name)
+                            Button("View FTMS log") {
+                                selectedCaptureHistory = FTMSHistorySelection(id: machine.id, name: machine.name)
                             }
-                            .disabled(scanner.capturingID != nil)
                             Button("Link to a position") {
                                 selectedIdentity = .ftms(machine.id)
                                 selectedPositionID = linkedPositions(for: .ftms(machine.id)).first?.id
@@ -124,13 +160,14 @@ struct MachineDiscoveryScreen: View {
                 Button("Refresh saved captures") { loadCaptures() }
                 if let captureLoadError {
                     Text(captureLoadError).foregroundStyle(.red)
-                } else if savedCaptureIDs.isEmpty {
+                } else if savedCaptureSummaries.isEmpty {
                     Text("No FTMS capture saved yet.")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(savedCaptureIDs, id: \.self) { id in
-                        NavigationLink(machineName(for: id)) {
-                            FTMSCaptureHistoryScreen(machineID: id, machineName: machineName(for: id))
+                    ForEach(savedCaptureSummaries) { summary in
+                        Button(summary.displayName) {
+                            selectedCaptureHistory = FTMSHistorySelection(id: summary.id,
+                                                                         name: summary.displayName)
                         }
                     }
                 }
@@ -227,8 +264,35 @@ struct MachineDiscoveryScreen: View {
             loadLinks()
             loadCaptures()
             scanner.start()
+            MachineLinkLog.logger.info("ftms_capture_status_ready")
         }
-        .onDisappear { scanner.stop() }
+        .onChange(of: FTMSTreadmillSummary(records: scanner.liveFeed.records).count) { _, count in
+            if count == 1 {
+                MachineLinkLog.logger.info("ftms_treadmill_first_reading_visible")
+            }
+        }
+        .onDisappear {
+            if selectedCaptureHistory == nil && selectedLiveCapture == nil { scanner.stop() }
+        }
+        .fullScreenCover(item: $selectedLiveCapture) { selection in
+            LiveFTMSCaptureScreen(machineID: selection.id,
+                                  machineName: selection.name,
+                                  scanner: scanner) {
+                selectedLiveCapture = nil
+            }
+        }
+        .sheet(item: $selectedCaptureHistory) { selection in
+            NavigationStack {
+                FTMSCaptureHistoryScreen(machineID: selection.id,
+                                         machineName: selection.name,
+                                         scanner: scanner)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Done") { selectedCaptureHistory = nil }
+                        }
+                    }
+            }
+        }
         .alert("Machine link error", isPresented: Binding(
             get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button("OK", role: .cancel) { errorMessage = nil }
@@ -243,16 +307,20 @@ struct MachineDiscoveryScreen: View {
     }
 
     private func machineName(for id: UUID) -> String {
-        scanner.machines.first(where: { $0.id == id })?.name ?? "Machine \(id.uuidString.prefix(8))"
+        scanner.machines.first(where: { $0.id == id })?.name
+            ?? savedCaptureSummaries.first(where: { $0.id == id })?.displayName
+            ?? "Machine \(id.uuidString.prefix(8))"
     }
 
     private func loadCaptures() {
         do {
             let records = try FTMSCaptureStore(url: FTMSCaptureStore.defaultURL).loadAll()
-            savedCaptureIDs = Array(Set(records.map(\.machineID))).sorted { $0.uuidString < $1.uuidString }
+            savedCaptureSummaries = FTMSCaptureReview.summaries(records)
             captureLoadError = nil
+            MachineLinkLog.logger.info("ftms_saved_capture_names_ready count=\(self.savedCaptureSummaries.count)")
         } catch {
             captureLoadError = "Saved FTMS captures could not be read. Existing data was not changed."
+            MachineLinkLog.logger.error("ftms_saved_capture_names_failed code=\((error as NSError).code)")
         }
     }
 
@@ -309,7 +377,8 @@ private struct FTMSLiveCommunicationView: View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Live communication", systemImage: "waveform.path")
                 .font(.subheadline.bold())
-            Text("Updates appear as Bluetooth events are saved. Showing the latest 100 here; the full log is in Saved FTMS captures.")
+            FTMSTreadmillSummaryView(records: records, isLive: true)
+            Text("Tracing starts when Capture is tapped. Showing the latest 100 events here; saved records remain in Saved FTMS captures. A save failure appears here even if the file cannot be written.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ScrollViewReader { proxy in
@@ -341,34 +410,202 @@ private struct FTMSLiveCommunicationView: View {
     }
 }
 
-private struct FTMSCaptureHistoryScreen: View {
-    let machineID: UUID
-    let machineName: String
-    @State private var records: [FTMSCaptureRecord] = []
+private struct FTMSTreadmillSummaryView: View {
+    let records: [FTMSCaptureRecord]
+    let isLive: Bool
+    @AppStorage("ftmsDisplayUnits") private var unitPreference = FTMSDisplayUnits.metric.rawValue
+
+    private var summary: FTMSTreadmillSummary { FTMSTreadmillSummary(records: records) }
+    private var units: FTMSDisplayUnits {
+        FTMSDisplayUnits(rawValue: unitPreference) ?? .metric
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Treadmill readings: \(summary.count)\(isLive ? " · Live" : " · Saved")")
+                .font(.subheadline.bold())
+            if let speed = summary.latestSpeedKPH {
+                Text("Latest belt speed: \(units.speed(fromKPH: speed).formatted(.number.precision(.fractionLength(2)))) \(units.speedSymbol)")
+            }
+            if let distance = summary.latestDistanceMeters {
+                Text("Machine distance counter: \(units.distance(fromMeters: Double(distance)).formatted(.number.precision(.fractionLength(3)))) \(units.distanceSymbol)")
+            }
+            if summary.count == 0 {
+                Text("Waiting for treadmill data (2ACD). Connection and inspection events may arrive first.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.footnote)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct FTMSHistorySelection: Identifiable {
+    let id: UUID
+    let name: String
+}
+
+@MainActor
+struct SavedFTMSInteractionsScreen: View {
+    let scanner: FTMSScanner
+    @Query(filter: #Predicate<AnalyticsEvent> {
+        $0.eventName == "ftms_capture_tapped" || $0.eventName == "ftms_capture_immediate_result"
+    }, sort: \AnalyticsEvent.timestamp, order: .reverse)
+    private var analyticsEvents: [AnalyticsEvent]
+    @State private var capturedRecords: [FTMSCaptureRecord] = []
     @State private var loadError: String?
+
+    private var summaries: [FTMSInteractionSummary] {
+        let interactions = analyticsEvents.compactMap { event -> FTMSInteractionEvent? in
+            guard let id = event.payloadDictionary["machine_id"].flatMap(UUID.init(uuidString:)) else {
+                return nil
+            }
+            return FTMSInteractionEvent(machineID: id, time: event.timestamp)
+        }
+        return FTMSCaptureReview.summaries(capturedRecords, interactionEvents: interactions)
+    }
 
     var body: some View {
         List {
-            Section {
-                Text("Records are saved locally as they arrive. Hex values preserve the bytes the machine sent; the characteristic ID identifies their meaning. Some machines send updates only while a workout is running.")
-                    .font(.footnote)
-            }
             if let loadError {
-                Text(loadError).foregroundStyle(.red)
-            } else if records.isEmpty {
-                Text("No captured FTMS records yet.")
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView("Saved interactions unavailable",
+                                       systemImage: "externaldrive.badge.exclamationmark",
+                                       description: Text(loadError))
+            } else if summaries.isEmpty {
+                ContentUnavailableView("No machine interactions yet",
+                                       systemImage: "waveform.path",
+                                       description: Text("A machine appears here after you tap Capture live FTMS data. Saved logs remain available away from the gym."))
             } else {
-                ForEach(records) { record in
+                Section("Saved FTMS captures") {
+                    ForEach(summaries) { summary in
+                        NavigationLink {
+                            FTMSCaptureHistoryScreen(machineID: summary.id,
+                                                     machineName: summary.displayName,
+                                                     scanner: scanner)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(summary.displayName).font(.headline)
+                                Text("\(summary.recordCount == 0 ? "Analytics only" : "\(summary.recordCount) Bluetooth events") · Last interaction \(summary.lastEventAt.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Machine history")
+        .onAppear(perform: load)
+        .refreshable { load() }
+    }
+
+    private func load() {
+        MachineLinkLog.logger.info("ftms_interactions_ready")
+        do {
+            let records = try FTMSCaptureStore(url: FTMSCaptureStore.defaultURL).loadAll()
+            capturedRecords = records
+            loadError = nil
+            MachineLinkLog.logger.info("ftms_interactions_loaded machines=\(summaries.count) events=\(records.count)")
+        } catch {
+            loadError = "The saved log could not be read. Existing data was not changed."
+            MachineLinkLog.logger.error("ftms_interactions_load_failed code=\((error as NSError).code)")
+        }
+    }
+}
+
+@MainActor
+private struct FTMSCaptureHistoryScreen: View {
+    let machineID: UUID
+    let machineName: String
+    let scanner: FTMSScanner
+
+    @Query(filter: #Predicate<AnalyticsEvent> {
+        $0.eventName == "ftms_capture_tapped" || $0.eventName == "ftms_capture_immediate_result"
+    }, sort: \AnalyticsEvent.timestamp, order: .reverse)
+    private var analyticsEvents: [AnalyticsEvent]
+    @State private var records: [FTMSCaptureRecord] = []
+    @State private var loadError: String?
+
+    private var machineAnalytics: [AnalyticsEvent] {
+        analyticsEvents.filter {
+            $0.payloadDictionary["machine_id"].flatMap(UUID.init(uuidString:)) == machineID
+        }
+    }
+
+    private var timeline: [FTMSInteractionLogEntry] {
+        let appRecords = machineAnalytics.map {
+            AnalyticsRecord(timestamp: $0.timestamp, eventName: $0.eventName,
+                            payload: $0.payloadDictionary)
+        }
+        return FTMSInteractionLog.entries(machineID: machineID, analytics: appRecords,
+                                          captures: records)
+    }
+
+    private var exportText: String {
+        timeline.reversed().map { entry in
+            let details = entry.details.keys.sorted().map { key in
+                "\(key)=\(entry.details[key] ?? "")"
+            }.joined(separator: "; ")
+            return "\(entry.time.formatted(.iso8601)) | \(entry.source.rawValue) | \(entry.event) | \(details)"
+        }.joined(separator: "\n")
+    }
+
+    var body: some View {
+        List {
+            Section("Current capture") {
+                FTMSUnitPicker()
+                Text(scanner.capturingID == machineID ? scanner.status : "Viewing saved events; no active connection to this machine.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                FTMSTreadmillSummaryView(records: records,
+                                         isLive: scanner.capturingID == machineID)
+                if scanner.capturingID == machineID {
+                    ProgressView("Capture is active")
+                }
+                Text("FTMS analytics and communication events appear here as they arrive. Bluetooth bytes are saved locally when available.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Saved evidence") {
+                if let loadError {
+                    Text(loadError).foregroundStyle(.red)
+                }
+                if records.isEmpty && !machineAnalytics.isEmpty {
+                    Text("This machine has \(machineAnalytics.count) saved app events but no saved Bluetooth communication events. Earlier Bluetooth events cannot be recovered; a new capture can record them.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else if !records.isEmpty {
+                    Text(FTMSCaptureReview.outcome(records).explanation)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("No saved events for this machine yet.")
+                        .foregroundStyle(.secondary)
+                }
+                if !timeline.isEmpty {
+                    ShareLink(item: FTMSLogTextFile(text: exportText),
+                              preview: SharePreview("ftms_interaction.txt")) {
+                        Label("Share machine events", systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
+
+            Section("Event timeline (\(timeline.count))") {
+                Text("App events show button taps and immediate results. Bluetooth events show actual connection and machine communication when a capture file was saved.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                ForEach(timeline) { entry in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("\(record.event) · \(record.characteristicName)\(record.characteristic.map { " (\($0))" } ?? "")")
+                        Text(entry.event.replacingOccurrences(of: "_", with: " ").capitalized)
                             .font(.headline)
-                        Text(record.time.formatted(date: .abbreviated, time: .standard))
+                        Text("\(entry.source == .app ? "App" : "Bluetooth") · \(entry.time.formatted(date: .abbreviated, time: .standard))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        if let detail = record.detail { Text(detail).textSelection(.enabled) }
-                        if let value = record.valueHex {
-                            Text(value).font(.caption.monospaced()).textSelection(.enabled)
+                        ForEach(entry.details.keys.sorted(), id: \.self) { key in
+                            Text("\(key): \(entry.details[key] ?? "")")
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
                         }
                     }
                     .padding(.vertical, 3)
@@ -377,11 +614,47 @@ private struct FTMSCaptureHistoryScreen: View {
         }
         .navigationTitle(machineName)
         .onAppear {
+            MachineLinkLog.logger.info("ftms_history_ready")
             do {
                 records = try FTMSCaptureStore(url: FTMSCaptureStore.defaultURL).load(machineID: machineID)
+                loadError = nil
+                MachineLinkLog.logger.info("ftms_history_loaded count=\(records.count)")
             } catch {
                 loadError = "Saved records could not be read. The log was not changed."
+                MachineLinkLog.logger.error("ftms_history_load_failed code=\((error as NSError).code)")
             }
+            appendLiveRecords()
+            MachineLinkLog.logger.info("ftms_history_timeline_visible app=\(machineAnalytics.count) bluetooth=\(records.count)")
+            MachineLinkLog.logger.info("ftms_history_treadmill_readings_visible count=\(FTMSTreadmillSummary(records: records).count)")
         }
+        .onChange(of: scanner.captureCount) { _, _ in
+            appendLiveRecords()
+        }
+        .onChange(of: scanner.liveFeed.records.last?.id) { _, _ in
+            appendLiveRecords()
+        }
+        .onChange(of: machineAnalytics.count) { _, count in
+            MachineLinkLog.logger.info("ftms_history_analytics_visible count=\(count)")
+        }
+    }
+
+    private func appendLiveRecords() {
+        guard scanner.liveFeed.machineID == machineID else { return }
+        let existingIDs = Set(records.map(\.id))
+        let newRecords = scanner.liveFeed.records.filter { !existingIDs.contains($0.id) }
+        guard !newRecords.isEmpty else { return }
+        records.append(contentsOf: newRecords)
+        MachineLinkLog.logger.info("ftms_history_live_records_added count=\(newRecords.count) total=\(records.count)")
+    }
+}
+
+private struct FTMSLogTextFile: Transferable {
+    let text: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .plainText) { file in
+            Data(file.text.utf8)
+        }
+        .suggestedFileName("ftms_interaction.txt")
     }
 }

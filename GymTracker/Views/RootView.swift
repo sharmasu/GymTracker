@@ -62,9 +62,10 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var learnMode = LearnModeRecorder()
 
-    /// Always permission, or the user explicitly chose manual mode.
+    /// Foreground check-in works with While Using; manual mode covers denied access.
     private var passesPermissionGate: Bool {
-        app.authState == .authorizedAlways || (app.manualModeAccepted && app.authState.canUseManualMode)
+        app.authState == .authorizedAlways || app.authState == .whileUsing
+            || (app.manualModeAccepted && app.authState.canUseManualMode)
     }
 
     var body: some View {
@@ -81,6 +82,8 @@ struct RootView: View {
                         .tabItem { Label("Stats", systemImage: "chart.bar.fill") }
                     ConfigScreen()
                         .tabItem { Label("Gym", systemImage: "mappin.and.ellipse") }
+                    ScansScreen()
+                        .tabItem { Label("Scans", systemImage: "dot.radiowaves.left.and.right") }
                 }
             }
         }

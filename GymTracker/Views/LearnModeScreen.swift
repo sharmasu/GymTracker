@@ -63,6 +63,58 @@ struct LearnModeCard: View {
 }
 
 @MainActor
+struct LearnModeHistoryScreen: View {
+    @Environment(LearnModeRecorder.self) private var learnMode
+
+    private var sessions: [LearnSession] {
+        learnMode.sessions.sorted { $0.startedAt > $1.startedAt }
+    }
+
+    var body: some View {
+        List {
+            if let storageError = learnMode.storageError {
+                ContentUnavailableView("Learn Mode reports unavailable",
+                                       systemImage: "externaldrive.badge.exclamationmark",
+                                       description: Text(storageError))
+            } else if sessions.isEmpty {
+                ContentUnavailableView("No Learn Mode reports yet",
+                                       systemImage: "waveform.path",
+                                       description: Text("Start Learn Mode during a checked-in visit. Its saved evidence and report will appear here afterward."))
+            } else {
+                Section("Saved reports") {
+                    ForEach(sessions) { session in
+                        NavigationLink {
+                            LearnReportView(session: session)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(session.startedAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.headline)
+                                Text("\(session.samples.count) evidence updates · \(summary(for: session))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Learn Mode history")
+        .onAppear {
+            LearnModeLog.logger.info("history_ready reports=\(sessions.count) storage_error=\(learnMode.storageError != nil)")
+        }
+    }
+
+    private func summary(for session: LearnSession) -> String {
+        if session.endedAt == nil { return "Collecting" }
+        switch LearningAnalyzer.interpret(session) {
+        case .needsMoreData: return "More evidence needed"
+        case .walkingPattern: return "Walking pattern"
+        case .inconclusive: return "Inconclusive"
+        }
+    }
+}
+
+@MainActor
 struct LearnReportView: View {
     @Environment(AppState.self) private var app
     @Query private var recordedEvents: [ZoneEvent]

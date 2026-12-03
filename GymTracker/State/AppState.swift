@@ -174,10 +174,13 @@ enum AutomaticVisitAction: Equatable {
     case cancelExit
 
     static func decide(inside: Bool, hasOpenVisit: Bool,
-                       autoCheckInEnabled: Bool, hasAlwaysPermission: Bool) -> Self {
+                       autoCheckInEnabled: Bool, authorization: LocationAuthState,
+                       appIsActive: Bool) -> Self {
         if hasOpenVisit { return inside ? .cancelExit : .waitOutside }
         if !inside { return .cancelEntry }
-        return autoCheckInEnabled && hasAlwaysPermission ? .waitInside : .cancelEntry
+        let canReceiveLocation = authorization == .authorizedAlways
+            || (authorization == .whileUsing && appIsActive)
+        return autoCheckInEnabled && canReceiveLocation ? .waitInside : .cancelEntry
     }
 }
 
@@ -426,7 +429,7 @@ final class AppState {
         let value = UserDefaults.standard.integer(forKey: key)
         return value == 0 ? 5 : clampedDelay(value)
     }
-    /// User chose to continue without Always permission (manual check-out only).
+    /// User chose to continue without location permission (manual visit actions).
     /// Persisted in UserDefaults; access/withMutation keep it observable.
     var manualModeAccepted: Bool {
         get { access(keyPath: \.manualModeAccepted); return UserDefaults.standard.bool(forKey: Keys.manualMode) }
@@ -469,6 +472,13 @@ final class AppState {
 
     func recordFTMSCaptureTap(machineID: UUID) {
         FTMSCaptureDiagnostics.recordTap(machineID: machineID, in: analytics)
+    }
+
+    func recordFTMSCaptureImmediateResult(machineID: UUID, event: String,
+                                          errorDomain: String?, errorCode: Int?) {
+        FTMSCaptureDiagnostics.recordImmediateResult(machineID: machineID, event: event,
+                                                     errorDomain: errorDomain, errorCode: errorCode,
+                                                     in: analytics)
     }
 
     var displayedMembershipCard: MembershipCard? {
@@ -537,7 +547,9 @@ final class AppState {
         restoreOpenVisit()
         restorePendingBoundaries()
         bindLocation()
-        if let gym { location.startMonitoring(gym: gym) }
+        if let gym, authState == .authorizedAlways || authState == .whileUsing {
+            location.startMonitoring(gym: gym)
+        }
         AppState.shared = self
     }
 
@@ -555,8 +567,15 @@ final class AppState {
         location.onAuthorizationChange = { [weak self] state in
             guard let self else { return }
             self.authState = state
-            if !state.allowsBackgroundGeofencing { self.gymBoundaryState = .unknown }
-            if state.allowsBackgroundGeofencing, let gym = self.gym { self.location.startMonitoring(gym: gym) }
+            if state == .authorizedAlways || state == .whileUsing, let gym = self.gym {
+                self.location.startMonitoring(gym: gym)
+                AutoVisitLog.logger.info("check_in_location_ready authorization=\(state.rawValue, privacy: .public)")
+            } else {
+                self.location.stopMonitoring()
+                self.gymBoundaryState = .unknown
+                self.cancelPendingAutoCheckIn()
+                AutoVisitLog.logger.info("check_in_location_unavailable authorization=\(state.rawValue, privacy: .public)")
+            }
         }
     }
 
@@ -575,8 +594,8 @@ final class AppState {
         isOutsideGym = !inside
         let action = AutomaticVisitAction.decide(inside: inside, hasOpenVisit: openVisit != nil,
                                                   autoCheckInEnabled: autoCheckInEnabled,
-                                                  hasAlwaysPermission: authState == .authorizedAlways)
-        AutoVisitLog.logger.info("region_state inside=\(inside) visit_open=\(self.openVisit != nil) action=\(String(describing: action), privacy: .public) authorization=\(self.authState.rawValue, privacy: .public)")
+                                                  authorization: authState, appIsActive: appIsActive)
+        AutoVisitLog.logger.info("region_state inside=\(inside) visit_open=\(self.openVisit != nil) action=\(String(describing: action), privacy: .public) authorization=\(self.authState.rawValue, privacy: .public) app_active=\(self.appIsActive) auto_enabled=\(self.autoCheckInEnabled)")
         switch action {
         case .cancelEntry:
             cancelPendingAutoCheckIn()
@@ -599,16 +618,14 @@ final class AppState {
         case .waitInside:
             break
         }
-        guard autoCheckInEnabled, openVisit == nil,
-              authState == .authorizedAlways else {
-            return
-        }
+        guard autoCheckInEnabled, openVisit == nil else { return }
         let now = clock()
         delayedCheckIn.start(at: now, delayMinutes: autoCheckInDelayMinutes)
         persistPendingBoundaries()
         autoCheckInDeadline = delayedCheckIn.deadline
         AutoVisitLog.logger.info("check_in_pending deadline_set=\(self.delayedCheckIn.deadline != nil)")
         if let startedAt = delayedCheckIn.eligibleStart(at: now) {
+            AutoVisitLog.logger.info("check_in_requested source=auto_delay authorization=\(self.authState.rawValue, privacy: .public)")
             checkIn(at: startedAt, source: "auto_delay")
             return
         }
@@ -707,6 +724,7 @@ final class AppState {
         defaults.set(delayedCheckIn.startedAt, forKey: Keys.pendingCheckInDate)
         defaults.set(delayedCheckOut.startedAt, forKey: Keys.pendingCheckOutDate)
         defaults.set(delayedCheckOut.visitID?.uuidString, forKey: Keys.pendingCheckOutVisitID)
+        AutoVisitLog.logger.info("pending_boundaries_saved entry=\(self.delayedCheckIn.startedAt != nil) exit=\(self.delayedCheckOut.startedAt != nil)")
     }
 
     func handle(_ event: RegionEvent) {
@@ -857,12 +875,18 @@ final class AppState {
             context.rollback()
             core.restore(openVisit: nil)
             persistenceError = "Check-in was not saved: \(error.localizedDescription)"
+            if source == "auto_delay" {
+                AutoVisitLog.logger.error("check_in_save_failed source=auto_delay")
+            }
             if source == "shake" {
                 ShakeCheckInLog.logger.error("check_in_save_failed")
             }
             return
         }
         openVisit = visit
+        if source == "auto_delay" {
+            AutoVisitLog.logger.info("check_in_saved source=auto_delay state=checked_in")
+        }
         if source == "shake" {
             ShakeCheckInLog.logger.info("check_in_saved state=checked_in")
         }

@@ -5,7 +5,7 @@
 //  Permission gate. Handles all five authorization states and re-checks
 //  whenever the app returns to the foreground (e.g. after visiting Settings).
 //    notDetermined    → explain, then ask When-In-Use (iOS requires this first)
-//    whileUsing       → explain why Always enables auto check-out; offer manual mode
+//    whileUsing       → foreground check-in is ready; Always remains optional for background arrivals
 //    denied           → deep-link to Settings; offer manual mode
 //    restricted       → can't be changed by the user (MDM / Screen Time); manual mode
 //    authorizedAlways → confirmation; RootView moves on automatically
@@ -64,9 +64,9 @@ struct LocationPermissionView: View {
                            title: "Check in and out automatically",
                            body: "GymTracker uses your location to detect when you enter and leave your gym. Nothing else.")
         case .whileUsing:
-            return Content(icon: "location.circle.fill", tint: .orange,
-                           title: "One more step: choose \"Always\"",
-                           body: "With \"While Using\", iOS can't tell GymTracker when you walk out, so check-out stays manual. \"Always\" lets it check you out on its own.")
+            return Content(icon: "location.circle.fill", tint: .green,
+                           title: "Foreground check-in is ready",
+                           body: "Keep GymTracker open to detect your arrival. Choose \"Always\" later if you want reliable background arrival detection and automatic check-out.")
         case .denied:
             return Content(icon: "location.slash", tint: .red,
                            title: "Location is off for GymTracker",
@@ -88,11 +88,11 @@ struct LocationPermissionView: View {
         case .notDetermined:
             primary("Allow location") { app.requestLocationPermission() }
         case .whileUsing:
-            primary("Allow \"Always\"") {
+            primary("Enable background arrivals") {
                 app.requestLocationPermission()   // iOS shows the upgrade prompt once...
                 openSettingsIfStillWhileUsing()   // ...after that, only Settings works
             }
-            secondary("Continue with manual check-out") { app.manualModeAccepted = true }
+            secondary("Continue with foreground check-in") { app.manualModeAccepted = true }
         case .denied:
             primary("Open Settings") { openSettings() }
             secondary("Use manual check-in") { app.manualModeAccepted = true }
